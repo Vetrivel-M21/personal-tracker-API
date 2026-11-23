@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -9,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 )
 
 const (
@@ -44,11 +45,12 @@ type authResponse struct {
 // seedNewUserExtras inserts the starter habits and streak-shields row every
 // new account gets, regardless of which signup path created it (password
 // signup or Google sign-in auto-provisioning).
-func seedNewUserExtras(ctx context.Context, tx pgx.Tx, userID string) error {
+func seedNewUserExtras(ctx context.Context, tx *Tx, userID string) error {
 	for _, h := range defaultHabits {
+		habitID := uuid.New().String()
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO habits (user_id, name, color, icon) VALUES ($1,$2,$3,$4)`,
-			userID, h.Name, h.Color, h.Icon); err != nil {
+			`INSERT INTO habits (id, user_id, name, color, icon) VALUES ($1,$2,$3,$4,$5)`,
+			habitID, userID, h.Name, h.Color, h.Icon); err != nil {
 			return fmt.Errorf("seed default habits: %w", err)
 		}
 	}
@@ -137,15 +139,14 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	}
 	referralCode := generateReferralCode()
 
-	var userID string
-	err = withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
-		if insertErr := tx.QueryRow(r.Context(),
-			`INSERT INTO users (username, password_hash, display_name, email, date_of_birth, email_verified,
+	userID := uuid.New().String()
+	err = withTx(r.Context(), s.pool, func(tx *Tx) error {
+		if _, insertErr := tx.Exec(r.Context(),
+			`INSERT INTO users (id, username, password_hash, display_name, email, date_of_birth, email_verified,
 			   email_verification_code_hash, email_verification_expires_at, email_verification_last_sent_at,
 			   referral_code, invited_by)
-			 VALUES ($1,$2,$3,$4,$5,false,$6,$7,now(),$8,$9)
-			 RETURNING id`,
-			req.Username, hash, displayName, email, dob, codeHash, expiresAt, referralCode, invitedBy).Scan(&userID); insertErr != nil {
+			 VALUES ($1,$2,$3,$4,$5,$6,false,$7,$8,now(),$9,$10)`,
+			userID, req.Username, hash, displayName, email, dob, codeHash, expiresAt, referralCode, invitedBy); insertErr != nil {
 			return insertErr
 		}
 
@@ -610,7 +611,7 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 	var referralCode string
 	isNew := false
 
-	err = withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err = withTx(r.Context(), s.pool, func(tx *Tx) error {
 		lookupErr := tx.QueryRow(r.Context(),
 			`SELECT id, display_name, xp, has_password, date_of_birth, created_at,
 			        area, district, state, referral_code, is_admin
@@ -620,25 +621,29 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		if lookupErr == nil {
 			return nil
 		}
-		if !errors.Is(lookupErr, pgx.ErrNoRows) {
+		if !errors.Is(lookupErr, sql.ErrNoRows) {
 			return lookupErr
 		}
 
 		// No account linked to this Google id yet - if an existing account
 		// already uses this email (e.g. it was created via username/
 		// password signup), link it instead of creating a duplicate.
-		linkErr := tx.QueryRow(r.Context(),
-			`UPDATE users SET google_id = $1, updated_at = now()
-			 WHERE lower(email) = lower($2) AND google_id IS NULL
-			 RETURNING id, display_name, xp, has_password, date_of_birth, created_at,
-			           area, district, state, referral_code, is_admin`,
-			identity.Sub, identity.Email).Scan(&userID, &displayName, &xp, &hasPassword, &dob, &createdAt,
+		var existingUserID string
+		err := tx.QueryRow(r.Context(), `SELECT id FROM users WHERE lower(email) = lower($1) AND google_id IS NULL`, identity.Email).Scan(&existingUserID)
+		if err == nil {
+			if _, updateErr := tx.Exec(r.Context(),
+				`UPDATE users SET google_id = $1, updated_at = now() WHERE id = $2`,
+				identity.Sub, existingUserID); updateErr != nil {
+				return updateErr
+			}
+			return tx.QueryRow(r.Context(),
+				`SELECT id, display_name, xp, has_password, date_of_birth, created_at,
+				        area, district, state, referral_code, is_admin
+				 FROM users WHERE id = $1`, existingUserID).Scan(
+				&userID, &displayName, &xp, &hasPassword, &dob, &createdAt,
 				&area, &district, &state, &referralCode, &isAdmin)
-		if linkErr == nil {
-			return nil
-		}
-		if !errors.Is(linkErr, pgx.ErrNoRows) {
-			return linkErr
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
 
 		// Genuinely new account.
@@ -657,13 +662,15 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		newRefCode := generateReferralCode()
 
-		if insertErr := tx.QueryRow(r.Context(),
-			`INSERT INTO users (username, password_hash, display_name, google_id, email, has_password, referral_code)
-			 VALUES ($1,$2,$3,$4,$5,false,$6)
-			 RETURNING id, created_at`,
-			username, hash, name, identity.Sub, identity.Email, newRefCode).Scan(&userID, &createdAt); insertErr != nil {
+		userID = uuid.New().String()
+		now := time.Now().UTC()
+		if _, insertErr := tx.Exec(r.Context(),
+			`INSERT INTO users (id, username, password_hash, display_name, google_id, email, has_password, referral_code, created_at)
+			 VALUES ($1,$2,$3,$4,$5,$6,false,$7,$8)`,
+			userID, username, hash, name, identity.Sub, identity.Email, newRefCode, now); insertErr != nil {
 			return insertErr
 		}
+		createdAt = now
 		displayName = name
 		xp = 0
 		hasPassword = false

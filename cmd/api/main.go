@@ -30,7 +30,7 @@ func main() {
 		log.Fatalf("migrations: %v", err)
 	}
 
-	pool, err := api.NewPool(ctx, cfg.DatabaseURL)
+	pool, err := api.NewMySQLPool(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("db pool: %v", err)
 	}

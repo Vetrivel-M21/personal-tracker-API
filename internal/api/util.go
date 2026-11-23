@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/go-sql-driver/mysql"
 )
 
 // errNotFound is a sentinel used inside withTx closures to signal "the
@@ -12,16 +12,17 @@ import (
 // map to a 404 response.
 var errNotFound = errors.New("not found")
 
-// isUniqueViolation reports whether err is a Postgres unique_violation
-// (23505), e.g. a duplicate username or duplicate habit name.
+// isUniqueViolation reports whether err is a MySQL duplicate entry error (1062).
 func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1062
+	}
+	return false
 }
 
 // nullableString converts an empty string to a nil (SQL NULL) parameter so
-// optional text columns (e.g. daily_progress.notes) store NULL rather than
-// an empty string.
+// optional text columns store NULL rather than an empty string.
 func nullableString(s string) any {
 	if s == "" {
 		return nil

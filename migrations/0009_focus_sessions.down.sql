@@ -1,1 +1,1 @@
-DROP TABLE focus_sessions;
+DROP TABLE IF EXISTS focus_sessions;

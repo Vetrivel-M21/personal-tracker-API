@@ -1,65 +1,63 @@
--- Workout splits: premade/custom split templates, days, exercises, logged sessions/sets
-
 CREATE TABLE workout_splits (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    name text NOT NULL,
-    source text NOT NULL DEFAULT 'custom' CHECK (source IN ('custom', 'premade')),
-    source_template_id text,
+    id varchar(36) PRIMARY KEY,
+    user_id varchar(36) NOT NULL,
+    name varchar(191) NOT NULL,
+    source varchar(20) NOT NULL DEFAULT 'custom',
+    source_template_id varchar(191) NULL,
     is_active boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
-);
-
--- at most one active split per user
-CREATE UNIQUE INDEX workout_splits_user_active_idx ON workout_splits (user_id) WHERE is_active;
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    KEY workout_splits_user_idx (user_id, is_active),
+    CONSTRAINT fk_workout_splits_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE workout_split_days (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    split_id uuid NOT NULL REFERENCES workout_splits (id) ON DELETE CASCADE,
+    id varchar(36) PRIMARY KEY,
+    split_id varchar(36) NOT NULL,
     day_order integer NOT NULL,
-    name text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (split_id, day_order)
-);
+    name varchar(191) NOT NULL,
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY workout_split_days_order_idx (split_id, day_order),
+    CONSTRAINT fk_split_days_split FOREIGN KEY (split_id) REFERENCES workout_splits (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE workout_split_exercises (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    split_day_id uuid NOT NULL REFERENCES workout_split_days (id) ON DELETE CASCADE,
+    id varchar(36) PRIMARY KEY,
+    split_day_id varchar(36) NOT NULL,
     exercise_order integer NOT NULL,
-    exercise_name text NOT NULL,
-    target_sets integer NOT NULL CHECK (target_sets >= 1),
-    target_reps text NOT NULL,
+    exercise_name varchar(191) NOT NULL,
+    target_sets integer NOT NULL DEFAULT 3,
+    target_reps varchar(50) NOT NULL,
     notes text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (split_day_id, exercise_order)
-);
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY split_ex_order_idx (split_day_id, exercise_order),
+    CONSTRAINT fk_split_ex_day FOREIGN KEY (split_day_id) REFERENCES workout_split_days (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE workout_sessions (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    split_id uuid REFERENCES workout_splits (id) ON DELETE SET NULL,
-    split_day_id uuid REFERENCES workout_split_days (id) ON DELETE SET NULL,
-    day_label text NOT NULL,
-    session_date date NOT NULL DEFAULT current_date,
+    id varchar(36) PRIMARY KEY,
+    user_id varchar(36) NOT NULL,
+    split_id varchar(36) NULL,
+    split_day_id varchar(36) NULL,
+    day_label varchar(191) NOT NULL,
+    session_date date NOT NULL,
     notes text,
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE INDEX workout_sessions_user_date_idx ON workout_sessions (user_id, session_date DESC);
-CREATE INDEX workout_sessions_split_id_idx ON workout_sessions (split_id) WHERE split_id IS NOT NULL;
-CREATE INDEX workout_sessions_split_day_id_idx ON workout_sessions (split_day_id) WHERE split_day_id IS NOT NULL;
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    KEY workout_sessions_user_date_idx (user_id, session_date DESC),
+    KEY workout_sessions_split_id_idx (split_id),
+    CONSTRAINT fk_workout_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE workout_session_sets (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    session_id uuid NOT NULL REFERENCES workout_sessions (id) ON DELETE CASCADE,
-    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    exercise_name text NOT NULL,
-    set_number integer NOT NULL CHECK (set_number >= 1),
-    reps integer NOT NULL CHECK (reps >= 0),
-    weight_kg numeric(6, 2),
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE INDEX workout_session_sets_session_id_idx ON workout_session_sets (session_id);
-CREATE INDEX workout_session_sets_user_exercise_idx ON workout_session_sets (user_id, lower(exercise_name));
+    id varchar(36) PRIMARY KEY,
+    session_id varchar(36) NOT NULL,
+    user_id varchar(36) NOT NULL,
+    exercise_name varchar(191) NOT NULL,
+    set_number integer NOT NULL,
+    reps integer NOT NULL,
+    weight_kg numeric(6, 2) NULL,
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    KEY workout_session_sets_session_id_idx (session_id),
+    KEY workout_session_sets_user_exercise_idx (user_id, exercise_name),
+    CONSTRAINT fk_workout_session_sets_session FOREIGN KEY (session_id) REFERENCES workout_sessions (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

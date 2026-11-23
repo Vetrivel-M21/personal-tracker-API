@@ -1,15 +1,11 @@
--- Migration 0016: Growth Events & Viral Tracking
-
 CREATE TABLE growth_events (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid REFERENCES users (id) ON DELETE SET NULL,
-    event_name text NOT NULL,
-    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-
--- Indexes for event aggregation and user attribution queries
-CREATE INDEX growth_events_name_created_idx ON growth_events (event_name, created_at DESC);
-CREATE INDEX growth_events_user_created_idx ON growth_events (user_id, created_at DESC);
-CREATE INDEX growth_events_created_at_idx ON growth_events (created_at DESC);
-
+    id varchar(36) PRIMARY KEY,
+    user_id varchar(36) NULL,
+    event_name varchar(50) NOT NULL,
+    metadata json NOT NULL,
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    KEY growth_events_name_created_idx (event_name, created_at DESC),
+    KEY growth_events_user_created_idx (user_id, created_at DESC),
+    KEY growth_events_created_at_idx (created_at DESC),
+    CONSTRAINT fk_events_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

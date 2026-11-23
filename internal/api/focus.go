@@ -3,7 +3,17 @@ package api
 import (
 	"net/http"
 	"time"
+
+	"github.com/google/uuid"
 )
+
+func mondayOfWeek(t time.Time) time.Time {
+	weekday := int(t.Weekday())
+	if weekday == 0 {
+		weekday = 7
+	}
+	return time.Date(t.Year(), t.Month(), t.Day()-(weekday-1), 0, 0, 0, 0, time.UTC)
+}
 
 var validFocusSessionTypes = map[string]bool{"Focus": true, "Meditation": true}
 
@@ -37,21 +47,25 @@ func (s *Server) handleLogFocusSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var session focusSessionResponse
-	var completedAt time.Time
-	if err := s.pool.QueryRow(r.Context(),
-		`INSERT INTO focus_sessions (user_id, session_type, duration_minutes)
-		 VALUES ($1, $2, $3) RETURNING id, session_type, duration_minutes, completed_at`,
-		userID, req.SessionType, req.DurationMinutes).
-		Scan(&session.ID, &session.SessionType, &session.DurationMinutes, &completedAt); err != nil {
+	session.ID = uuid.New().String()
+	session.SessionType = req.SessionType
+	session.DurationMinutes = req.DurationMinutes
+	now := time.Now().UTC()
+	session.CompletedAt = now.Format(time.RFC3339)
+
+	if _, err := s.pool.Exec(r.Context(),
+		`INSERT INTO focus_sessions (id, user_id, session_type, duration_minutes, completed_at)
+		 VALUES ($1, $2, $3, $4, $5)`,
+		session.ID, userID, req.SessionType, req.DurationMinutes, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to log session")
 		return
 	}
-	session.CompletedAt = completedAt.Format(time.RFC3339)
 
+	weekStart := mondayOfWeek(now)
 	var totalThisWeek int
 	if err := s.pool.QueryRow(r.Context(),
 		`SELECT COALESCE(SUM(duration_minutes), 0) FROM focus_sessions
-		 WHERE user_id = $1 AND completed_at >= date_trunc('week', now())`, userID).Scan(&totalThisWeek); err != nil {
+		 WHERE user_id = $1 AND completed_at >= $2`, userID, weekStart).Scan(&totalThisWeek); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to log session")
 		return
 	}
@@ -93,10 +107,11 @@ func (s *Server) handleListFocusSessions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	weekStart := mondayOfWeek(time.Now().UTC())
 	var totalThisWeek int
 	if err := s.pool.QueryRow(r.Context(),
 		`SELECT COALESCE(SUM(duration_minutes), 0) FROM focus_sessions
-		 WHERE user_id = $1 AND completed_at >= date_trunc('week', now())`, userID).Scan(&totalThisWeek); err != nil {
+		 WHERE user_id = $1 AND completed_at >= $2`, userID, weekStart).Scan(&totalThisWeek); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load sessions")
 		return
 	}

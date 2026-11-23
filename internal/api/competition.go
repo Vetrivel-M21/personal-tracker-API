@@ -2,14 +2,14 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/google/uuid"
 )
 
 const (
@@ -135,14 +135,12 @@ func (s *Server) handleSubmitAttempt(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var attemptID string
-	var createdAt time.Time
-	err := s.pool.QueryRow(r.Context(),
-		`INSERT INTO max_rep_attempts (user_id, exercise, reps, proof_type, video_url, status)
-		 VALUES ($1, $2, $3, $4, $5, 'pending')
-		 RETURNING id, created_at`,
-		userID, exercise, req.Reps, proofType, req.VideoURL).
-		Scan(&attemptID, &createdAt)
+	attemptID := uuid.New().String()
+	now := time.Now().UTC()
+
+	query := `INSERT INTO max_rep_attempts (id, user_id, exercise, reps, proof_type, video_url, status, created_at)
+	          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
+	_, err := s.pool.Exec(r.Context(), query, attemptID, userID, exercise, req.Reps, proofType, req.VideoURL, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to submit attempt")
 		return
@@ -168,7 +166,7 @@ func (s *Server) handleSubmitAttempt(w http.ResponseWriter, r *http.Request) {
 		ProofType: proofType,
 		VideoURL:  req.VideoURL,
 		Status:    "pending",
-		CreatedAt: createdAt.Format(time.RFC3339),
+		CreatedAt: now.Format(time.RFC3339),
 	})
 }
 
@@ -184,13 +182,13 @@ func (s *Server) handleListMyAttempts(w http.ResponseWriter, r *http.Request) {
 	query := `SELECT id, user_id, exercise, reps, proof_type, video_url, status, created_at,
 	                 verified_at, verified_by, review_notes
 	          FROM max_rep_attempts
-	          WHERE user_id = $1
-	            AND ($2 = '' OR exercise = $2)
-	            AND ($3 = '' OR status = $3)
+	          WHERE user_id = ?
+	            AND (? = '' OR exercise = ?)
+	            AND (? = '' OR status = ?)
 	          ORDER BY created_at DESC
-	          LIMIT $4 OFFSET $5`
+	          LIMIT ? OFFSET ?`
 
-	rows, err := s.pool.Query(r.Context(), query, userID, exercise, status, limit, offset)
+	rows, err := s.pool.Query(r.Context(), query, userID, exercise, exercise, status, status, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list attempts")
 		return
@@ -206,7 +204,7 @@ func (s *Server) handleListMyAttempts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, attempts)
 }
 
-func scanUserAttempts(rows pgx.Rows) ([]Attempt, error) {
+func scanUserAttempts(rows *sql.Rows) ([]Attempt, error) {
 	attempts := make([]Attempt, 0)
 	for rows.Next() {
 		var a Attempt
@@ -234,9 +232,9 @@ func (s *Server) isUserAdmin(ctx context.Context, userID string) (bool, error) {
 		return false, nil
 	}
 	var isAdmin bool
-	err := s.pool.QueryRow(ctx, `SELECT is_admin FROM users WHERE id = $1`, userID).Scan(&isAdmin)
+	err := s.pool.QueryRow(ctx, `SELECT is_admin FROM users WHERE id = ?`, userID).Scan(&isAdmin)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
 		return false, err
@@ -262,11 +260,11 @@ func (s *Server) handleAdminListPendingAttempts(w http.ResponseWriter, r *http.R
 	          FROM max_rep_attempts m
 	          JOIN users u ON u.id = m.user_id
 	          WHERE m.status = 'pending'
-	            AND ($1 = '' OR m.exercise = $1)
+	            AND (? = '' OR m.exercise = ?)
 	          ORDER BY m.created_at ASC
-	          LIMIT $2 OFFSET $3`
+	          LIMIT ? OFFSET ?`
 
-	rows, err := s.pool.Query(r.Context(), query, exercise, limit, offset)
+	rows, err := s.pool.Query(r.Context(), query, exercise, exercise, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load pending attempts")
 		return
@@ -282,7 +280,7 @@ func (s *Server) handleAdminListPendingAttempts(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, attempts)
 }
 
-func scanAdminPendingAttempts(rows pgx.Rows) ([]Attempt, error) {
+func scanAdminPendingAttempts(rows *sql.Rows) ([]Attempt, error) {
 	attempts := make([]Attempt, 0)
 	for rows.Next() {
 		var a Attempt
@@ -324,25 +322,34 @@ func (s *Server) handleAdminReviewAttempt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	now := time.Now().UTC()
+	updateQuery := `UPDATE max_rep_attempts
+	                SET status = ?, review_notes = ?, verified_at = ?, verified_by = ?
+	                WHERE id = ?`
+	res, err := s.pool.Exec(r.Context(), updateQuery, status, req.ReviewNotes, now, userID, attemptID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update attempt")
+		return
+	}
+
+	rowsAffected, _ := res.RowsAffected()
+	if rowsAffected == 0 {
+		writeError(w, http.StatusNotFound, "attempt not found")
+		return
+	}
+
 	var a Attempt
 	var createdAt time.Time
 	var verifiedAt *time.Time
 	var verifiedBy *string
-	err = s.pool.QueryRow(r.Context(),
-		`UPDATE max_rep_attempts
-		 SET status = $1, review_notes = $2, verified_at = now(), verified_by = $3
-		 WHERE id = $4
-		 RETURNING id, user_id, exercise, reps, proof_type, video_url, status, created_at,
-		           verified_at, verified_by, review_notes`,
-		status, req.ReviewNotes, userID, attemptID).
+	selectQuery := `SELECT id, user_id, exercise, reps, proof_type, video_url, status, created_at,
+	                       verified_at, verified_by, review_notes
+	                FROM max_rep_attempts WHERE id = ?`
+	err = s.pool.QueryRow(r.Context(), selectQuery, attemptID).
 		Scan(&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
 			&a.Status, &createdAt, &verifiedAt, &verifiedBy, &a.ReviewNotes)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "attempt not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to update attempt")
+		writeError(w, http.StatusInternalServerError, "failed to load updated attempt")
 		return
 	}
 
@@ -423,14 +430,14 @@ func parseLeaderboardParams(r *http.Request) (leaderboardParams, error) {
 }
 
 // resolveLocationScope extracts filtering criteria based on user territory fallback.
-func resolveLocationScope(ctx context.Context, pool *pgxpool.Pool, userID string, params leaderboardParams) (state, district, area *string) {
+func resolveLocationScope(ctx context.Context, pool *DB, userID string, params leaderboardParams) (state, district, area *string) {
 	userArea := params.Area
 	userDistrict := params.District
 	userState := params.State
 
 	if params.Scope != "all" && (userArea == nil || userDistrict == nil || userState == nil) && userID != "" && pool != nil {
 		var dbArea, dbDistrict, dbState *string
-		_ = pool.QueryRow(ctx, `SELECT area, district, state FROM users WHERE id = $1`, userID).
+		_ = pool.QueryRow(ctx, `SELECT area, district, state FROM users WHERE id = ?`, userID).
 			Scan(&dbArea, &dbDistrict, &dbState)
 		if userArea == nil {
 			userArea = dbArea
@@ -455,9 +462,13 @@ func resolveLocationScope(ctx context.Context, pool *pgxpool.Pool, userID string
 	}
 }
 
-// executeLeaderboardQuery executes PostgreSQL window-ranked leaderboard aggregation.
-func executeLeaderboardQuery(ctx context.Context, pool *pgxpool.Pool, params leaderboardParams,
+// executeLeaderboardQuery executes window-ranked leaderboard aggregation in MySQL 8.0+.
+func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardParams,
 	state, district, area *string, callerUUID any) ([]LeaderboardEntry, int, error) {
+
+	if pool == nil {
+		return []LeaderboardEntry{}, 0, nil
+	}
 
 	query := `WITH user_best AS (
 	    SELECT
@@ -472,12 +483,12 @@ func executeLeaderboardQuery(ctx context.Context, pool *pgxpool.Pool, params lea
 	    FROM users u
 	    JOIN max_rep_attempts m ON m.user_id = u.id
 	    WHERE m.status = 'verified'
-	      AND m.exercise = $1
-	      AND (u.profile_private = false OR u.id = $2::uuid)
-	      AND ($3::timestamptz IS NULL OR m.created_at >= $3)
-	      AND ($4::text IS NULL OR lower(u.state) = lower($4))
-	      AND ($5::text IS NULL OR lower(u.district) = lower($5))
-	      AND ($6::text IS NULL OR lower(u.area) = lower($6))
+	      AND m.exercise = ?
+	      AND (u.profile_private = false OR u.id = ?)
+	      AND (? IS NULL OR m.created_at >= ?)
+	      AND (? IS NULL OR lower(u.state) = lower(?))
+	      AND (? IS NULL OR lower(u.district) = lower(?))
+	      AND (? IS NULL OR lower(u.area) = lower(?))
 	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
 	),
 	ranked AS (
@@ -490,12 +501,12 @@ func executeLeaderboardQuery(ctx context.Context, pool *pgxpool.Pool, params lea
 	        state,
 	        best_reps,
 	        latest_attempt_at,
-	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS rank,
+	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS 'rank',
 	        COUNT(*) OVER() AS total_count
 	    FROM user_best
 	)
 	SELECT
-	    rank,
+	    'rank',
 	    user_id,
 	    display_name,
 	    username,
@@ -505,10 +516,18 @@ func executeLeaderboardQuery(ctx context.Context, pool *pgxpool.Pool, params lea
 	    best_reps,
 	    total_count
 	FROM ranked
-	ORDER BY rank ASC, latest_attempt_at ASC
-	LIMIT $7 OFFSET $8`
+	ORDER BY 'rank' ASC, latest_attempt_at ASC
+	LIMIT ? OFFSET ?`
 
-	rows, err := pool.Query(ctx, query, params.Exercise, callerUUID, params.Since, state, district, area, params.Limit, params.Offset)
+	rows, err := pool.Query(ctx, query,
+		params.Exercise,
+		callerUUID,
+		params.Since, params.Since,
+		state, state,
+		district, district,
+		area, area,
+		params.Limit, params.Offset,
+	)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -529,8 +548,12 @@ func executeLeaderboardQuery(ctx context.Context, pool *pgxpool.Pool, params lea
 }
 
 // executeCallerRankQuery fetches the caller's rank in the selected leaderboard partition.
-func executeCallerRankQuery(ctx context.Context, pool *pgxpool.Pool, params leaderboardParams,
+func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardParams,
 	state, district, area *string, userID string) (*LeaderboardEntry, error) {
+
+	if pool == nil {
+		return nil, errors.New("no pool")
+	}
 
 	query := `WITH user_best AS (
 	    SELECT
@@ -545,11 +568,11 @@ func executeCallerRankQuery(ctx context.Context, pool *pgxpool.Pool, params lead
 	    FROM users u
 	    JOIN max_rep_attempts m ON m.user_id = u.id
 	    WHERE m.status = 'verified'
-	      AND m.exercise = $1
-	      AND ($2::timestamptz IS NULL OR m.created_at >= $2)
-	      AND ($3::text IS NULL OR lower(u.state) = lower($3))
-	      AND ($4::text IS NULL OR lower(u.district) = lower($4))
-	      AND ($5::text IS NULL OR lower(u.area) = lower($5))
+	      AND m.exercise = ?
+	      AND (? IS NULL OR m.created_at >= ?)
+	      AND (? IS NULL OR lower(u.state) = lower(?))
+	      AND (? IS NULL OR lower(u.district) = lower(?))
+	      AND (? IS NULL OR lower(u.area) = lower(?))
 	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
 	),
 	ranked AS (
@@ -561,16 +584,22 @@ func executeCallerRankQuery(ctx context.Context, pool *pgxpool.Pool, params lead
 	        district,
 	        state,
 	        best_reps,
-	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS rank
+	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS 'rank'
 	    FROM user_best
 	)
-	SELECT rank, user_id, display_name, username, area, district, state, best_reps
+	SELECT 'rank', user_id, display_name, username, area, district, state, best_reps
 	FROM ranked
-	WHERE user_id = $6::uuid`
+	WHERE user_id = ?`
 
 	var myRank LeaderboardEntry
-	err := pool.QueryRow(ctx, query, params.Exercise, params.Since, state, district, area, userID).
-		Scan(&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username, &myRank.Area, &myRank.District, &myRank.State, &myRank.BestReps)
+	err := pool.QueryRow(ctx, query,
+		params.Exercise,
+		params.Since, params.Since,
+		state, state,
+		district, district,
+		area, area,
+		userID,
+	).Scan(&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username, &myRank.Area, &myRank.District, &myRank.State, &myRank.BestReps)
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +607,6 @@ func executeCallerRankQuery(ctx context.Context, pool *pgxpool.Pool, params lead
 }
 
 // handleGetChallengeLeaderboard returns ranked verified attempts filtered by scope and period.
-// Built cleanly using isolated scope resolution, windowed query execution, and optional caller ranking.
 func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 
@@ -624,8 +652,13 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 func (s *Server) handleGetReferralStats(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 
+	if s.pool == nil {
+		writeJSON(w, http.StatusOK, ReferralStatsResponse{})
+		return
+	}
+
 	query := `WITH ref_users AS (
-	    SELECT id, email_verified FROM users WHERE invited_by = $1
+	    SELECT id, email_verified FROM users WHERE invited_by = ?
 	),
 	active_comps AS (
 	    SELECT DISTINCT m.user_id
@@ -636,13 +669,13 @@ func (s *Server) handleGetReferralStats(w http.ResponseWriter, r *http.Request) 
 	SELECT
 	    u.referral_code,
 	    (SELECT COUNT(*) FROM ref_users) AS invite_count,
-	    (SELECT COUNT(*) FROM ref_users WHERE email_verified = true) AS verified_invites_count,
+	    (SELECT COUNT(CASE WHEN email_verified = true OR email_verified = 1 THEN 1 END) FROM ref_users) AS verified_invites_count,
 	    (SELECT COUNT(*) FROM active_comps) AS active_competitors_count
 	FROM users u
-	WHERE u.id = $1`
+	WHERE u.id = ?`
 
 	var resp ReferralStatsResponse
-	err := s.pool.QueryRow(r.Context(), query, userID).
+	err := s.pool.QueryRow(r.Context(), query, userID, userID).
 		Scan(&resp.ReferralCode, &resp.InviteCount, &resp.VerifiedInvitesCount, &resp.ActiveCompetitorsCount)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load referral info")

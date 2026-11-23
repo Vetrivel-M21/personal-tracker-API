@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,8 +13,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -166,9 +166,10 @@ func createSession(ctx context.Context, db dbExecutor, userID string) (string, e
 		return "", err
 	}
 
+	sessionID := uuid.New().String()
 	_, err = db.Exec(ctx,
-		`INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
-		userID, hash, time.Now().UTC().Add(refreshTokenTTL))
+		`INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)`,
+		sessionID, userID, hash, time.Now().UTC().Add(refreshTokenTTL))
 	if err != nil {
 		return "", fmt.Errorf("create session: %w", err)
 	}
@@ -181,10 +182,10 @@ func createSession(ctx context.Context, db dbExecutor, userID string) (string, e
 // session was already revoked indicates reuse of a rotated token (theft):
 // every session for that user is revoked and errInvalidRefreshToken is
 // returned.
-func rotateSession(ctx context.Context, pool *pgxpool.Pool, presentedToken string) (userID, newRefreshToken string, err error) {
+func rotateSession(ctx context.Context, pool *DB, presentedToken string) (userID, newRefreshToken string, err error) {
 	hash := hashRefreshToken(presentedToken)
 
-	err = withTx(ctx, pool, func(tx pgx.Tx) error {
+	err = withTx(ctx, pool, func(tx *Tx) error {
 		var sessionID, sessUserID string
 		var revokedAt *time.Time
 		var expiresAt time.Time
@@ -192,7 +193,7 @@ func rotateSession(ctx context.Context, pool *pgxpool.Pool, presentedToken strin
 		scanErr := tx.QueryRow(ctx,
 			`SELECT id, user_id, revoked_at, expires_at FROM sessions WHERE token_hash = $1`,
 			hash).Scan(&sessionID, &sessUserID, &revokedAt, &expiresAt)
-		if errors.Is(scanErr, pgx.ErrNoRows) {
+		if errors.Is(scanErr, sql.ErrNoRows) {
 			return errInvalidRefreshToken
 		}
 		if scanErr != nil {
@@ -235,7 +236,7 @@ func rotateSession(ctx context.Context, pool *pgxpool.Pool, presentedToken strin
 // revokeSessionByToken revokes the session matching presentedToken, if any.
 // Used by logout; it is not an error for the token to already be
 // unknown/revoked, since logout should succeed idempotently.
-func revokeSessionByToken(ctx context.Context, pool *pgxpool.Pool, presentedToken string) error {
+func revokeSessionByToken(ctx context.Context, pool *DB, presentedToken string) error {
 	hash := hashRefreshToken(presentedToken)
 	_, err := pool.Exec(ctx,
 		`UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`, hash)
@@ -274,9 +275,9 @@ func refreshTokenFromRequest(r *http.Request) (string, bool) {
 
 // purgeExpiredSessions deletes session rows that expired more than 30 days
 // ago. Called from a daily ticker in main.go.
-func purgeExpiredSessions(ctx context.Context, pool *pgxpool.Pool) error {
+func purgeExpiredSessions(ctx context.Context, pool *DB) error {
 	_, err := pool.Exec(ctx,
-		`DELETE FROM sessions WHERE expires_at < now() - interval '30 days'`)
+		`DELETE FROM sessions WHERE expires_at < DATE_SUB(NOW(), INTERVAL 30 DAY)`)
 	if err != nil {
 		return fmt.Errorf("purge expired sessions: %w", err)
 	}

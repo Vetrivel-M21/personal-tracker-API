@@ -1,1 +1,1 @@
-DROP TABLE kudos;
+DROP TABLE IF EXISTS kudos;

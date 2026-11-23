@@ -1,13 +1,14 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 )
 
 var validMoods = map[string]bool{"Great": true, "Good": true, "Average": true, "Bad": true}
@@ -62,7 +63,7 @@ func (s *Server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
 		`SELECT `+progressColumns+` FROM daily_progress WHERE user_id = $1 AND date = $2`, userID, date)
 	entry, err := scanProgressEntry(row)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "no progress entry for that date")
 			return
 		}
@@ -171,14 +172,14 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var resp progressWriteResponse
-	txErr := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	txErr := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		var oldCompletedCount int
 		var oldLearningHours float64
 		existingErr := tx.QueryRow(r.Context(),
-			`SELECT jsonb_array_length(completed_habits), learning_hours
+			`SELECT JSON_LENGTH(completed_habits), learning_hours
 			 FROM daily_progress WHERE user_id = $1 AND date = $2`, userID, date).
 			Scan(&oldCompletedCount, &oldLearningHours)
-		if existingErr != nil && !errors.Is(existingErr, pgx.ErrNoRows) {
+		if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
 			return fmt.Errorf("load existing progress: %w", existingErr)
 		}
 
@@ -190,30 +191,39 @@ func (s *Server) handleUpsertProgress(w http.ResponseWriter, r *http.Request) {
 			return preErr
 		}
 
-		row := tx.QueryRow(r.Context(),
-			`INSERT INTO daily_progress (user_id, date, completed_habits, learning_hours, mood, notes)
-			 VALUES ($1,$2,$3,$4,$5,$6)
-			 ON CONFLICT (user_id, date) DO UPDATE SET
-			   completed_habits = EXCLUDED.completed_habits,
-			   learning_hours = EXCLUDED.learning_hours,
-			   mood = EXCLUDED.mood,
-			   notes = EXCLUDED.notes,
-			   updated_at = now()
-			 RETURNING `+progressColumns,
-			userID, date, completedJSON, req.LearningHours, req.Mood, nullableString(req.Notes))
+		newID := uuid.New().String()
+		_, upsertErr := tx.Exec(r.Context(),
+			`INSERT INTO daily_progress (id, user_id, date, completed_habits, learning_hours, mood, notes)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7)
+			 ON DUPLICATE KEY UPDATE
+			   completed_habits = VALUES(completed_habits),
+			   learning_hours = VALUES(learning_hours),
+			   mood = VALUES(mood),
+			   notes = VALUES(notes),
+			   updated_at = now()`,
+			newID, userID, date, completedJSON, req.LearningHours, req.Mood, nullableString(req.Notes))
+		if upsertErr != nil {
+			return fmt.Errorf("upsert progress: %w", upsertErr)
+		}
 
+		row := tx.QueryRow(r.Context(),
+			`SELECT `+progressColumns+` FROM daily_progress WHERE user_id = $1 AND date = $2`,
+			userID, date)
 		entry, scanErr := scanProgressEntry(row)
 		if scanErr != nil {
-			return fmt.Errorf("upsert progress: %w", scanErr)
+			return fmt.Errorf("scan progress entry: %w", scanErr)
 		}
 
 		xpDelta := (len(req.CompletedHabitIDs)-oldCompletedCount)*10 + int((req.LearningHours-oldLearningHours)*20)
 
+		if _, updateErr := tx.Exec(r.Context(),
+			`UPDATE users SET xp = GREATEST(0, xp + $2), updated_at = now() WHERE id = $1`,
+			userID, xpDelta); updateErr != nil {
+			return fmt.Errorf("update xp: %w", updateErr)
+		}
 		var newXP int
-		if xpErr := tx.QueryRow(r.Context(),
-			`UPDATE users SET xp = GREATEST(0, xp + $2), updated_at = now() WHERE id = $1 RETURNING xp`,
-			userID, xpDelta).Scan(&newXP); xpErr != nil {
-			return fmt.Errorf("update xp: %w", xpErr)
+		if err := tx.QueryRow(r.Context(), `SELECT xp FROM users WHERE id = $1`, userID).Scan(&newXP); err != nil {
+			return fmt.Errorf("load new xp: %w", err)
 		}
 
 		streak, streakErr := computeStreakWith(r.Context(), tx, userID, true)
@@ -267,29 +277,36 @@ func (s *Server) handleDeleteProgress(w http.ResponseWriter, r *http.Request) {
 		ShieldsRemaining int `json:"shields_remaining"`
 	}
 
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		var completedCount int
 		var learningHours float64
 		delErr := tx.QueryRow(r.Context(),
-			`DELETE FROM daily_progress WHERE user_id = $1 AND date = $2
-			 RETURNING jsonb_array_length(completed_habits), learning_hours`, userID, date).
-			Scan(&completedCount, &learningHours)
+			`SELECT JSON_LENGTH(completed_habits), learning_hours FROM daily_progress WHERE user_id = $1 AND date = $2`,
+			userID, date).Scan(&completedCount, &learningHours)
 		if delErr != nil {
-			if errors.Is(delErr, pgx.ErrNoRows) {
+			if errors.Is(delErr, sql.ErrNoRows) {
 				return errNotFound
 			}
-			return fmt.Errorf("delete progress: %w", delErr)
+			return fmt.Errorf("load progress before delete: %w", delErr)
+		}
+
+		if _, err := tx.Exec(r.Context(),
+			`DELETE FROM daily_progress WHERE user_id = $1 AND date = $2`, userID, date); err != nil {
+			return fmt.Errorf("delete progress: %w", err)
 		}
 
 		// Reverses exactly the XP that entry granted -- the old app didn't
 		// do this, making create+delete a free-XP exploit.
 		xpDelta := -(completedCount*10 + int(learningHours*20))
 
+		if _, updateErr := tx.Exec(r.Context(),
+			`UPDATE users SET xp = GREATEST(0, xp + $2), updated_at = now() WHERE id = $1`,
+			userID, xpDelta); updateErr != nil {
+			return fmt.Errorf("update xp: %w", updateErr)
+		}
 		var newXP int
-		if xpErr := tx.QueryRow(r.Context(),
-			`UPDATE users SET xp = GREATEST(0, xp + $2), updated_at = now() WHERE id = $1 RETURNING xp`,
-			userID, xpDelta).Scan(&newXP); xpErr != nil {
-			return fmt.Errorf("update xp: %w", xpErr)
+		if err := tx.QueryRow(r.Context(), `SELECT xp FROM users WHERE id = $1`, userID).Scan(&newXP); err != nil {
+			return fmt.Errorf("load new xp: %w", err)
 		}
 
 		streak, streakErr := computeStreakWith(r.Context(), tx, userID, true)

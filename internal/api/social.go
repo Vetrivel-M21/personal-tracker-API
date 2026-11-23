@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 )
 
 // socialUserRow is the shared shape for leaderboard rows and directory
@@ -142,7 +143,7 @@ func (s *Server) handleUserHabitsSummary(w http.ResponseWriter, r *http.Request)
 		 LEFT JOIN workout_splits ws ON ws.user_id = u.id AND ws.is_active
 		 WHERE u.id = $1`, targetID).Scan(&displayName, &xp, &profilePrivate, &hideHabits, &activeSplitName)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "user not found")
 			return
 		}
@@ -228,7 +229,7 @@ func (s *Server) handleGiveKudos(w http.ResponseWriter, r *http.Request) {
 	err := s.pool.QueryRow(r.Context(),
 		`SELECT profile_private FROM users WHERE id = $1`, targetID).Scan(&profilePrivate)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "user not found")
 			return
 		}
@@ -240,8 +241,9 @@ func (s *Server) handleGiveKudos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	kudosID := uuid.New().String()
 	if _, err := s.pool.Exec(r.Context(),
-		`INSERT INTO kudos (from_user_id, to_user_id) VALUES ($1, $2)`, callerID, targetID); err != nil {
+		`INSERT INTO kudos (id, from_user_id, to_user_id, sent_date) VALUES ($1, $2, $3, CURRENT_DATE)`, kudosID, callerID, targetID); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, http.StatusConflict, "you already sent kudos to this hunter today")
 			return

@@ -2,14 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // levelFromXP computes level and the XP thresholds either side of it, using
@@ -50,13 +48,13 @@ type streakStats struct {
 // existing transaction on the same pool would try to open a second,
 // independent transaction and deadlock waiting for the row lock the outer
 // transaction already holds.
-func computeStreak(ctx context.Context, pool *pgxpool.Pool, userID string, consumeShields bool) (streakStats, error) {
+func computeStreak(ctx context.Context, pool *DB, userID string, consumeShields bool) (streakStats, error) {
 	if !consumeShields {
 		return computeStreakWith(ctx, pool, userID, false)
 	}
 
 	var result streakStats
-	err := withTx(ctx, pool, func(tx pgx.Tx) error {
+	err := withTx(ctx, pool, func(tx *Tx) error {
 		r, err := computeStreakWith(ctx, tx, userID, true)
 		if err != nil {
 			return err
@@ -78,7 +76,7 @@ func computeStreakWith(ctx context.Context, db dbExecutor, userID string, consum
 
 	var shields int
 	if err := db.QueryRow(ctx, shieldQuery, userID).Scan(&shields); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if !errors.Is(err, sql.ErrNoRows) {
 			return streakStats{}, fmt.Errorf("load shields: %w", err)
 		}
 		shields = 0
@@ -87,7 +85,7 @@ func computeStreakWith(ctx context.Context, db dbExecutor, userID string, consum
 	since := time.Now().UTC().AddDate(0, 0, -400)
 	rows, err := db.Query(ctx,
 		`SELECT date FROM daily_progress
-		 WHERE user_id = $1 AND date >= $2 AND jsonb_array_length(completed_habits) > 0
+		 WHERE user_id = $1 AND date >= $2 AND JSON_LENGTH(completed_habits) > 0
 		 ORDER BY date DESC`, userID, since)
 	if err != nil {
 		return streakStats{}, fmt.Errorf("load progress dates: %w", err)

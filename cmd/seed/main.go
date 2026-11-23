@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"aura/server/internal/api"
+	_ "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 )
 
 var districts = []string{
@@ -72,7 +73,7 @@ func main() {
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
+	pool, err := api.NewMySQLPool(ctx, dbURL)
 	if err != nil {
 		log.Fatalf("connect to db: %v", err)
 	}
@@ -97,7 +98,19 @@ func main() {
 	dummyHash := "$2a$12$e846z.c1N6b6sRj9fP1bzeYq8t6tW5bO9j0K7XqUv3d1L8H0YxWCe" // precomputed hash for speed
 
 	for i := 0; i < totalUsers; i += batchSize {
-		batch := &pgx.Batch{}
+		tx, err := pool.BeginTx(ctx)
+		if err != nil {
+			log.Fatalf("begin tx error: %v", err)
+		}
+		stmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO users (id, username, password_hash, display_name, email, email_verified,
+			                    date_of_birth, area, district, state, referral_code, profile_private)
+			 VALUES (?, ?, ?, ?, ?, true, '2000-01-01', ?, ?, ?, ?, ?)
+			 ON DUPLICATE KEY UPDATE id=id`)
+		if err != nil {
+			log.Fatalf("prepare error: %v", err)
+		}
+
 		for j := 0; j < batchSize; j++ {
 			idx := i + j + 1
 			username := fmt.Sprintf("seeded_user_%05d", idx)
@@ -110,25 +123,23 @@ func main() {
 			state := "Tamil Nadu"
 			refCode := fmt.Sprintf("TN%06d", idx)
 			isPrivate := (r.Intn(100) < 5) // 5% private
+			uid := uuid.New().String()
 
-			batch.Queue(
-				`INSERT INTO users (username, password_hash, display_name, email, email_verified,
-				                    date_of_birth, area, district, state, referral_code, profile_private)
-				 VALUES ($1, $2, $3, $4, true, '2000-01-01', $5, $6, $7, $8, $9)
-				 ON CONFLICT (lower(username)) DO NOTHING`,
-				username, dummyHash, displayName, email, area, district, state, refCode, isPrivate,
-			)
+			if _, err := stmt.ExecContext(ctx, uid, username, dummyHash, displayName, email, area, district, state, refCode, isPrivate); err != nil {
+				stmt.Close()
+				_ = tx.Rollback(ctx)
+				log.Fatalf("insert user error at %d: %v", idx, err)
+			}
 		}
-		br := pool.SendBatch(ctx, batch)
-		if err := br.Close(); err != nil {
-			log.Fatalf("insert batch error at %d: %v", i, err)
+		stmt.Close()
+		if err := tx.Commit(ctx); err != nil {
+			log.Fatalf("commit batch error at %d: %v", i, err)
 		}
 		fmt.Printf("  Seeded users %d / %d\n", i+batchSize, totalUsers)
 	}
 
 	fmt.Println("Seeding max-rep attempts...")
 	// Seed attempts for 80% of users
-	attemptsBatch := &pgx.Batch{}
 	rows, err := pool.Query(ctx, `SELECT id FROM users WHERE username LIKE 'seeded_user_%' LIMIT 8000`)
 	if err != nil {
 		log.Fatalf("fetch users: %v", err)
@@ -145,6 +156,17 @@ func main() {
 	rows.Close()
 
 	now := time.Now().UTC()
+	tx, err := pool.BeginTx(ctx)
+	if err != nil {
+		log.Fatalf("begin tx error: %v", err)
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO max_rep_attempts (id, user_id, exercise, reps, proof_type, status, created_at, verified_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		log.Fatalf("prepare error: %v", err)
+	}
+
 	for _, uid := range userIDs {
 		// Pushup attempt
 		pushupReps := 15 + r.Intn(85) // 15 to 99 reps
@@ -157,34 +179,35 @@ func main() {
 			proofType = "ai_count"
 		}
 		attemptDate := now.Add(-time.Duration(r.Intn(20*24)) * time.Hour)
+		aid := uuid.New().String()
 
-		attemptsBatch.Queue(
-			`INSERT INTO max_rep_attempts (user_id, exercise, reps, proof_type, status, created_at, verified_at)
-			 VALUES ($1, 'pushup', $2, $3, $4, $5, $5)`,
-			uid, pushupReps, proofType, status, attemptDate,
-		)
+		if _, err := stmt.ExecContext(ctx, aid, uid, "pushup", pushupReps, proofType, status, attemptDate, attemptDate); err != nil {
+			stmt.Close()
+			_ = tx.Rollback(ctx)
+			log.Fatalf("insert attempt error: %v", err)
+		}
 
 		// Pullup attempt for half of users
 		if r.Intn(2) == 0 {
 			pullupReps := 5 + r.Intn(35) // 5 to 39 reps
-			attemptsBatch.Queue(
-				`INSERT INTO max_rep_attempts (user_id, exercise, reps, proof_type, status, created_at, verified_at)
-				 VALUES ($1, 'pullup', $2, 'ai_count', 'verified', $3, $3)`,
-				uid, pullupReps, attemptDate,
-			)
+			aid2 := uuid.New().String()
+			if _, err := stmt.ExecContext(ctx, aid2, uid, "pullup", pullupReps, "ai_count", "verified", attemptDate, attemptDate); err != nil {
+				stmt.Close()
+				_ = tx.Rollback(ctx)
+				log.Fatalf("insert attempt error: %v", err)
+			}
 		}
 	}
-
-	br := pool.SendBatch(ctx, attemptsBatch)
-	if err := br.Close(); err != nil {
-		log.Fatalf("insert attempts error: %v", err)
+	stmt.Close()
+	if err := tx.Commit(ctx); err != nil {
+		log.Fatalf("commit attempts error: %v", err)
 	}
 
 	fmt.Println("Seeding completed successfully! Running benchmark tests...")
 	runBenchmark(ctx, pool)
 }
 
-func runBenchmark(ctx context.Context, pool *pgxpool.Pool) {
+func runBenchmark(ctx context.Context, pool *api.DB) {
 	fmt.Println("\n=== Challenge Leaderboard Performance Benchmark ===")
 
 	testCases := []struct {
@@ -251,12 +274,12 @@ func runBenchmark(ctx context.Context, pool *pgxpool.Pool) {
 	    FROM users u
 	    JOIN max_rep_attempts m ON m.user_id = u.id
 	    WHERE m.status = 'verified'
-	      AND m.exercise = $1
+	      AND m.exercise = ?
 	      AND u.profile_private = false
-	      AND ($2::timestamptz IS NULL OR m.created_at >= $2)
-	      AND ($3::text IS NULL OR lower(u.state) = lower($3))
-	      AND ($4::text IS NULL OR lower(u.district) = lower($4))
-	      AND ($5::text IS NULL OR lower(u.area) = lower($5))
+	      AND (? IS NULL OR m.created_at >= ?)
+	      AND (? IS NULL OR lower(u.state) = lower(?))
+	      AND (? IS NULL OR lower(u.district) = lower(?))
+	      AND (? IS NULL OR lower(u.area) = lower(?))
 	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
 	),
 	ranked AS (
@@ -269,12 +292,12 @@ func runBenchmark(ctx context.Context, pool *pgxpool.Pool) {
 	        state,
 	        best_reps,
 	        latest_attempt_at,
-	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS rank,
+	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) as user_rank,
 	        COUNT(*) OVER() AS total_count
 	    FROM user_best
 	)
 	SELECT
-	    rank,
+	    user_rank,
 	    user_id,
 	    display_name,
 	    username,
@@ -284,12 +307,18 @@ func runBenchmark(ctx context.Context, pool *pgxpool.Pool) {
 	    best_reps,
 	    total_count
 	FROM ranked
-	ORDER BY rank ASC, latest_attempt_at ASC
+	ORDER BY user_rank ASC, latest_attempt_at ASC
 	LIMIT 50 OFFSET 0`
 
 	for _, tc := range testCases {
 		start := time.Now()
-		rows, err := pool.Query(ctx, query, tc.exercise, tc.since, tc.state, tc.district, tc.area)
+		rows, err := pool.Query(ctx, query,
+			tc.exercise,
+			tc.since, tc.since,
+			tc.state, tc.state,
+			tc.district, tc.district,
+			tc.area, tc.area,
+		)
 		if err != nil {
 			log.Printf("Query error for %s: %v", tc.name, err)
 			continue
@@ -320,4 +349,3 @@ func ptr(s string) *string {
 func ptrTime(t time.Time) *time.Time {
 	return &t
 }
-

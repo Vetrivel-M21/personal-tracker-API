@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 var validTodoStatuses = map[string]bool{"todo": true, "in_progress": true, "done": true}
@@ -76,16 +78,20 @@ func (s *Server) handleCreateTodo(w http.ResponseWriter, r *http.Request) {
 
 	// New to-dos always start in the "todo" column, regardless of input.
 	var t todoResponse
-	var createdAt time.Time
-	err := s.pool.QueryRow(r.Context(),
-		`INSERT INTO todos (user_id, title, priority) VALUES ($1, $2, $3)
-		 RETURNING id, title, status, priority, created_at`,
-		userID, title, priority).Scan(&t.ID, &t.Title, &t.Status, &t.Priority, &createdAt)
+	t.ID = uuid.New().String()
+	t.Title = title
+	t.Status = "todo"
+	t.Priority = priority
+	now := time.Now().UTC()
+	t.CreatedAt = now.Format(time.RFC3339)
+
+	_, err := s.pool.Exec(r.Context(),
+		`INSERT INTO todos (id, user_id, title, status, priority, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+		t.ID, userID, title, t.Status, priority, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create todo")
 		return
 	}
-	t.CreatedAt = createdAt.Format(time.RFC3339)
 
 	writeJSON(w, http.StatusCreated, t)
 }
@@ -113,13 +119,24 @@ func (s *Server) handleUpdateTodo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tag, err := s.pool.Exec(r.Context(),
+		`UPDATE todos SET status = COALESCE($3, status), priority = COALESCE($4, priority)
+		 WHERE id = $1 AND user_id = $2`,
+		id, userID, req.Status, req.Priority)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update todo")
+		return
+	}
+	if rowsAffected(tag) == 0 {
+		writeError(w, http.StatusNotFound, "todo not found")
+		return
+	}
+
 	var t todoResponse
 	var createdAt time.Time
-	err := s.pool.QueryRow(r.Context(),
-		`UPDATE todos SET status = COALESCE($3, status), priority = COALESCE($4, priority)
-		 WHERE id = $1 AND user_id = $2
-		 RETURNING id, title, status, priority, created_at`,
-		id, userID, req.Status, req.Priority).Scan(&t.ID, &t.Title, &t.Status, &t.Priority, &createdAt)
+	err = s.pool.QueryRow(r.Context(),
+		`SELECT id, title, status, priority, created_at FROM todos WHERE id = $1 AND user_id = $2`,
+		id, userID).Scan(&t.ID, &t.Title, &t.Status, &t.Priority, &createdAt)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "todo not found")
 		return
@@ -138,7 +155,7 @@ func (s *Server) handleDeleteTodo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete todo")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if rowsAffected(tag) == 0 {
 		writeError(w, http.StatusNotFound, "todo not found")
 		return
 	}

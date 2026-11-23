@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 )
 
 var errLabelRequired = errors.New("label is required for an ad-hoc session (no splitDayId given)")
@@ -329,31 +330,59 @@ func loadSplitDetail(ctx context.Context, db dbExecutor, splitID string) (splitR
 // dense 1..N sequence after a delete. Two-phase (negative, then positive) so
 // a single UPDATE never collides with the UNIQUE(split_id, day_order) /
 // UNIQUE(split_day_id, exercise_order) constraint mid-statement.
-func renumberDays(ctx context.Context, tx pgx.Tx, splitID string) error {
-	if _, err := tx.Exec(ctx, `
-		WITH ranked AS (
-			SELECT id, ROW_NUMBER() OVER (ORDER BY day_order) AS rn
-			FROM workout_split_days WHERE split_id = $1
-		)
-		UPDATE workout_split_days d SET day_order = -ranked.rn FROM ranked WHERE d.id = ranked.id`, splitID); err != nil {
+func renumberDays(ctx context.Context, tx *Tx, splitID string) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM workout_split_days WHERE split_id = $1 ORDER BY day_order`, splitID)
+	if err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx,
-		`UPDATE workout_split_days SET day_order = -day_order WHERE split_id = $1 AND day_order < 0`, splitID)
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i, id := range ids {
+		if _, err := tx.Exec(ctx, `UPDATE workout_split_days SET day_order = $1 WHERE id = $2`, -(i + 1), id); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE workout_split_days SET day_order = -day_order WHERE split_id = $1 AND day_order < 0`, splitID)
 	return err
 }
 
-func renumberExercises(ctx context.Context, tx pgx.Tx, dayID string) error {
-	if _, err := tx.Exec(ctx, `
-		WITH ranked AS (
-			SELECT id, ROW_NUMBER() OVER (ORDER BY exercise_order) AS rn
-			FROM workout_split_exercises WHERE split_day_id = $1
-		)
-		UPDATE workout_split_exercises e SET exercise_order = -ranked.rn FROM ranked WHERE e.id = ranked.id`, dayID); err != nil {
+func renumberExercises(ctx context.Context, tx *Tx, dayID string) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM workout_split_exercises WHERE split_day_id = $1 ORDER BY exercise_order`, dayID)
+	if err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx,
-		`UPDATE workout_split_exercises SET exercise_order = -exercise_order WHERE split_day_id = $1 AND exercise_order < 0`, dayID)
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i, id := range ids {
+		if _, err := tx.Exec(ctx, `UPDATE workout_split_exercises SET exercise_order = $1 WHERE id = $2`, -(i + 1), id); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE workout_split_exercises SET exercise_order = -exercise_order WHERE split_day_id = $1 AND exercise_order < 0`, dayID)
 	return err
 }
 
@@ -405,10 +434,10 @@ func (s *Server) handleCreateWorkoutSplit(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var splitID string
-	if err := s.pool.QueryRow(r.Context(),
-		`INSERT INTO workout_splits (user_id, name, source) VALUES ($1,$2,'custom') RETURNING id`,
-		userID, name).Scan(&splitID); err != nil {
+	splitID := uuid.New().String()
+	if _, err := s.pool.Exec(r.Context(),
+		`INSERT INTO workout_splits (id, user_id, name, source) VALUES ($1,$2,$3,'custom')`,
+		splitID, userID, name); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create split")
 		return
 	}
@@ -429,26 +458,27 @@ func (s *Server) handleCloneWorkoutTemplate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var splitID string
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(),
-			`INSERT INTO workout_splits (user_id, name, source, source_template_id) VALUES ($1,$2,'premade',$3) RETURNING id`,
-			userID, t.Name, t.ID).Scan(&splitID); err != nil {
+	splitID := uuid.New().String()
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
+		if _, err := tx.Exec(r.Context(),
+			`INSERT INTO workout_splits (id, user_id, name, source, source_template_id) VALUES ($1,$2,$3,'premade',$4)`,
+			splitID, userID, t.Name, t.ID); err != nil {
 			return fmt.Errorf("create split: %w", err)
 		}
 
 		for dayIdx, day := range t.Days {
-			var dayID string
-			if err := tx.QueryRow(r.Context(),
-				`INSERT INTO workout_split_days (split_id, day_order, name) VALUES ($1,$2,$3) RETURNING id`,
-				splitID, dayIdx+1, day.Name).Scan(&dayID); err != nil {
+			dayID := uuid.New().String()
+			if _, err := tx.Exec(r.Context(),
+				`INSERT INTO workout_split_days (id, split_id, day_order, name) VALUES ($1,$2,$3,$4)`,
+				dayID, splitID, dayIdx+1, day.Name); err != nil {
 				return fmt.Errorf("create day: %w", err)
 			}
 			for exIdx, exercise := range day.Exercises {
+				exID := uuid.New().String()
 				if _, err := tx.Exec(r.Context(),
-					`INSERT INTO workout_split_exercises (split_day_id, exercise_order, exercise_name, target_sets, target_reps, notes)
-					 VALUES ($1,$2,$3,$4,$5,$6)`,
-					dayID, exIdx+1, exercise.Name, exercise.TargetSets, exercise.TargetReps, nullableString(exercise.Notes)); err != nil {
+					`INSERT INTO workout_split_exercises (id, split_day_id, exercise_order, exercise_name, target_sets, target_reps, notes)
+					 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+					exID, dayID, exIdx+1, exercise.Name, exercise.TargetSets, exercise.TargetReps, nullableString(exercise.Notes)); err != nil {
 					return fmt.Errorf("create exercise: %w", err)
 				}
 			}
@@ -475,7 +505,7 @@ func (s *Server) handleGetActiveWorkoutSplit(w http.ResponseWriter, r *http.Requ
 	err := s.pool.QueryRow(r.Context(),
 		`SELECT id FROM workout_splits WHERE user_id = $1 AND is_active`, userID).Scan(&splitID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "no active split")
 			return
 		}
@@ -536,7 +566,7 @@ func (s *Server) handleUpdateWorkoutSplit(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to update split")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if rowsAffected(tag) == 0 {
 		writeError(w, http.StatusNotFound, "split not found")
 		return
 	}
@@ -558,7 +588,7 @@ func (s *Server) handleDeleteWorkoutSplit(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to delete split")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if rowsAffected(tag) == 0 {
 		writeError(w, http.StatusNotFound, "split not found")
 		return
 	}
@@ -569,7 +599,7 @@ func (s *Server) handleActivateWorkoutSplit(w http.ResponseWriter, r *http.Reque
 	userID, _ := userIDFromContext(r.Context())
 	splitID := r.PathValue("id")
 
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsSplit(r.Context(), tx, splitID, userID)
 		if err != nil {
 			return err
@@ -629,7 +659,7 @@ func (s *Server) handleAddSplitDay(w http.ResponseWriter, r *http.Request) {
 
 	var day dayResponse
 	day.Exercises = []exerciseResponse{}
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsSplit(r.Context(), tx, splitID, userID)
 		if err != nil {
 			return err
@@ -643,9 +673,13 @@ func (s *Server) handleAddSplitDay(w http.ResponseWriter, r *http.Request) {
 			`SELECT COALESCE(MAX(day_order),0)+1 FROM workout_split_days WHERE split_id = $1`, splitID).Scan(&nextOrder); err != nil {
 			return err
 		}
-		return tx.QueryRow(r.Context(),
-			`INSERT INTO workout_split_days (split_id, day_order, name) VALUES ($1,$2,$3) RETURNING id, name, day_order`,
-			splitID, nextOrder, name).Scan(&day.ID, &day.Name, &day.Order)
+		day.ID = uuid.New().String()
+		day.Name = name
+		day.Order = nextOrder
+		_, err = tx.Exec(r.Context(),
+			`INSERT INTO workout_split_days (id, split_id, day_order, name) VALUES ($1,$2,$3,$4)`,
+			day.ID, splitID, nextOrder, name)
+		return err
 	})
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "split not found")
@@ -678,7 +712,7 @@ func (s *Server) handleUpdateSplitDay(w http.ResponseWriter, r *http.Request) {
 
 	var day dayResponse
 	day.Exercises = []exerciseResponse{}
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsDay(r.Context(), tx, splitID, dayID, userID)
 		if err != nil {
 			return err
@@ -686,9 +720,15 @@ func (s *Server) handleUpdateSplitDay(w http.ResponseWriter, r *http.Request) {
 		if !owns {
 			return errNotFound
 		}
-		return tx.QueryRow(r.Context(),
-			`UPDATE workout_split_days SET name = $2 WHERE id = $1 RETURNING id, name, day_order`,
-			dayID, name).Scan(&day.ID, &day.Name, &day.Order)
+		day.ID = dayID
+		day.Name = name
+		if err := tx.QueryRow(r.Context(),
+			`SELECT day_order FROM workout_split_days WHERE id = $1`, dayID).Scan(&day.Order); err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(),
+			`UPDATE workout_split_days SET name = $2 WHERE id = $1`, dayID, name)
+		return err
 	})
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "day not found")
@@ -706,7 +746,7 @@ func (s *Server) handleDeleteSplitDay(w http.ResponseWriter, r *http.Request) {
 	splitID := r.PathValue("id")
 	dayID := r.PathValue("dayId")
 
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsDay(r.Context(), tx, splitID, dayID, userID)
 		if err != nil {
 			return err
@@ -742,7 +782,7 @@ func (s *Server) handleReorderSplitDays(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsSplit(r.Context(), tx, splitID, userID)
 		if err != nil {
 			return err
@@ -801,8 +841,7 @@ func (s *Server) handleAddSplitExercise(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var e exerciseResponse
-	var notes *string
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsDay(r.Context(), tx, splitID, dayID, userID)
 		if err != nil {
 			return err
@@ -817,12 +856,17 @@ func (s *Server) handleAddSplitExercise(w http.ResponseWriter, r *http.Request) 
 			Scan(&nextOrder); err != nil {
 			return err
 		}
-		return tx.QueryRow(r.Context(),
-			`INSERT INTO workout_split_exercises (split_day_id, exercise_order, exercise_name, target_sets, target_reps, notes)
-			 VALUES ($1,$2,$3,$4,$5,$6)
-			 RETURNING id, exercise_name, target_sets, target_reps, notes, exercise_order`,
-			dayID, nextOrder, name, req.TargetSets, req.TargetReps, nullableString(req.Notes)).
-			Scan(&e.ID, &e.Name, &e.TargetSets, &e.TargetReps, &notes, &e.Order)
+		e.ID = uuid.New().String()
+		e.Name = name
+		e.TargetSets = req.TargetSets
+		e.TargetReps = req.TargetReps
+		e.Notes = req.Notes
+		e.Order = nextOrder
+		_, err = tx.Exec(r.Context(),
+			`INSERT INTO workout_split_exercises (id, split_day_id, exercise_order, exercise_name, target_sets, target_reps, notes)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			e.ID, dayID, nextOrder, name, req.TargetSets, req.TargetReps, nullableString(req.Notes))
+		return err
 	})
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "day not found")
@@ -831,9 +875,6 @@ func (s *Server) handleAddSplitExercise(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to add exercise")
 		return
-	}
-	if notes != nil {
-		e.Notes = *notes
 	}
 	writeJSON(w, http.StatusCreated, e)
 }
@@ -856,8 +897,7 @@ func (s *Server) handleUpdateSplitExercise(w http.ResponseWriter, r *http.Reques
 	}
 
 	var e exerciseResponse
-	var notes *string
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsDay(r.Context(), tx, splitID, dayID, userID)
 		if err != nil {
 			return err
@@ -867,12 +907,12 @@ func (s *Server) handleUpdateSplitExercise(w http.ResponseWriter, r *http.Reques
 		}
 
 		var curName, curReps string
-		var curSets int
+		var curSets, curOrder int
 		var curNotes *string
 		scanErr := tx.QueryRow(r.Context(),
-			`SELECT exercise_name, target_sets, target_reps, notes FROM workout_split_exercises WHERE id = $1 AND split_day_id = $2`,
-			exID, dayID).Scan(&curName, &curSets, &curReps, &curNotes)
-		if errors.Is(scanErr, pgx.ErrNoRows) {
+			`SELECT exercise_name, target_sets, target_reps, notes, exercise_order FROM workout_split_exercises WHERE id = $1 AND split_day_id = $2`,
+			exID, dayID).Scan(&curName, &curSets, &curReps, &curNotes, &curOrder)
+		if errors.Is(scanErr, sql.ErrNoRows) {
 			return errNotFound
 		}
 		if scanErr != nil {
@@ -896,12 +936,23 @@ func (s *Server) handleUpdateSplitExercise(w http.ResponseWriter, r *http.Reques
 			notesParam = *curNotes
 		}
 
-		return tx.QueryRow(r.Context(),
+		if _, err := tx.Exec(r.Context(),
 			`UPDATE workout_split_exercises SET exercise_name=$3, target_sets=$4, target_reps=$5, notes=$6
-			 WHERE id = $1 AND split_day_id = $2
-			 RETURNING id, exercise_name, target_sets, target_reps, notes, exercise_order`,
-			exID, dayID, curName, curSets, curReps, notesParam).
-			Scan(&e.ID, &e.Name, &e.TargetSets, &e.TargetReps, &notes, &e.Order)
+			 WHERE id = $1 AND split_day_id = $2`,
+			exID, dayID, curName, curSets, curReps, notesParam); err != nil {
+			return err
+		}
+		e.ID = exID
+		e.Name = curName
+		e.TargetSets = curSets
+		e.TargetReps = curReps
+		if req.Notes != nil {
+			e.Notes = *req.Notes
+		} else if curNotes != nil {
+			e.Notes = *curNotes
+		}
+		e.Order = curOrder
+		return nil
 	})
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "exercise not found")
@@ -910,9 +961,6 @@ func (s *Server) handleUpdateSplitExercise(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update exercise")
 		return
-	}
-	if notes != nil {
-		e.Notes = *notes
 	}
 	writeJSON(w, http.StatusOK, e)
 }
@@ -923,7 +971,7 @@ func (s *Server) handleDeleteSplitExercise(w http.ResponseWriter, r *http.Reques
 	dayID := r.PathValue("dayId")
 	exID := r.PathValue("exId")
 
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsDay(r.Context(), tx, splitID, dayID, userID)
 		if err != nil {
 			return err
@@ -935,7 +983,7 @@ func (s *Server) handleDeleteSplitExercise(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if rowsAffected(tag) == 0 {
 			return errNotFound
 		}
 		return renumberExercises(r.Context(), tx, dayID)
@@ -964,7 +1012,7 @@ func (s *Server) handleReorderSplitExercises(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		owns, err := ownsDay(r.Context(), tx, splitID, dayID, userID)
 		if err != nil {
 			return err
@@ -974,15 +1022,13 @@ func (s *Server) handleReorderSplitExercises(w http.ResponseWriter, r *http.Requ
 		}
 		for i, exID := range req.OrderedExerciseIDs {
 			if _, err := tx.Exec(r.Context(),
-				`UPDATE workout_split_exercises SET exercise_order = $3 WHERE id = $1 AND split_day_id = $2`,
-				exID, dayID, -(i + 1)); err != nil {
+				`UPDATE workout_split_exercises SET exercise_order = $3 WHERE id = $1 AND split_day_id = $2`, exID, dayID, -(i + 1)); err != nil {
 				return err
 			}
 		}
 		for i, exID := range req.OrderedExerciseIDs {
 			if _, err := tx.Exec(r.Context(),
-				`UPDATE workout_split_exercises SET exercise_order = $3 WHERE id = $1 AND split_day_id = $2`,
-				exID, dayID, i+1); err != nil {
+				`UPDATE workout_split_exercises SET exercise_order = $3 WHERE id = $1 AND split_day_id = $2`, exID, dayID, i+1); err != nil {
 				return err
 			}
 		}
@@ -1052,10 +1098,10 @@ func (s *Server) handleLogWorkoutSession(w http.ResponseWriter, r *http.Request)
 	dayLabel := strings.TrimSpace(req.Label)
 
 	var resp sessionResponse
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		if req.SplitDayID != nil {
 			resolvedSplitID, ownerID, err := daySplitAndOwner(r.Context(), tx, *req.SplitDayID)
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) {
 				return errNotFound
 			}
 			if err != nil {
@@ -1087,12 +1133,11 @@ func (s *Server) handleLogWorkoutSession(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
-		var sessionID string
-		if err := tx.QueryRow(r.Context(),
-			`INSERT INTO workout_sessions (user_id, split_id, split_day_id, day_label, session_date, notes)
-			 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-			userID, req.SplitID, req.SplitDayID, dayLabel, req.SessionDate, nullableString(req.Notes)).
-			Scan(&sessionID); err != nil {
+		sessionID := uuid.New().String()
+		if _, err := tx.Exec(r.Context(),
+			`INSERT INTO workout_sessions (id, user_id, split_id, split_day_id, day_label, session_date, notes)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			sessionID, userID, req.SplitID, req.SplitDayID, dayLabel, req.SessionDate, nullableString(req.Notes)); err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}
 
@@ -1101,10 +1146,11 @@ func (s *Server) handleLogWorkoutSession(w http.ResponseWriter, r *http.Request)
 			if exName == "" || set.SetNumber < 1 || set.Reps < 0 {
 				return fmt.Errorf("invalid set: exerciseName, setNumber (>=1) and reps (>=0) are required")
 			}
+			setID := uuid.New().String()
 			if _, err := tx.Exec(r.Context(),
-				`INSERT INTO workout_session_sets (session_id, user_id, exercise_name, set_number, reps, weight_kg)
-				 VALUES ($1,$2,$3,$4,$5,$6)`,
-				sessionID, userID, exName, set.SetNumber, set.Reps, set.WeightKg); err != nil {
+				`INSERT INTO workout_session_sets (id, session_id, user_id, exercise_name, set_number, reps, weight_kg)
+				 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+				setID, sessionID, userID, exName, set.SetNumber, set.Reps, set.WeightKg); err != nil {
 				return fmt.Errorf("create set: %w", err)
 			}
 		}
@@ -1282,10 +1328,10 @@ func (s *Server) handleUpdateWorkoutSession(w http.ResponseWriter, r *http.Reque
 	}
 
 	var resp sessionResponse
-	err := withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
+	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		var owner string
 		if err := tx.QueryRow(r.Context(), `SELECT user_id FROM workout_sessions WHERE id = $1`, sessionID).Scan(&owner); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) {
 				return errNotFound
 			}
 			return err
@@ -1314,10 +1360,11 @@ func (s *Server) handleUpdateWorkoutSession(w http.ResponseWriter, r *http.Reque
 			if exName == "" || set.SetNumber < 1 || set.Reps < 0 {
 				return fmt.Errorf("invalid set: exerciseName, setNumber (>=1) and reps (>=0) are required")
 			}
+			setID := uuid.New().String()
 			if _, err := tx.Exec(r.Context(),
-				`INSERT INTO workout_session_sets (session_id, user_id, exercise_name, set_number, reps, weight_kg)
-				 VALUES ($1,$2,$3,$4,$5,$6)`,
-				sessionID, userID, exName, set.SetNumber, set.Reps, set.WeightKg); err != nil {
+				`INSERT INTO workout_session_sets (id, session_id, user_id, exercise_name, set_number, reps, weight_kg)
+				 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+				setID, sessionID, userID, exName, set.SetNumber, set.Reps, set.WeightKg); err != nil {
 				return err
 			}
 		}
@@ -1353,7 +1400,7 @@ func (s *Server) handleDeleteWorkoutSession(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "failed to delete session")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if rowsAffected(tag) == 0 {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}
@@ -1364,7 +1411,7 @@ func (s *Server) handleListExerciseNames(w http.ResponseWriter, r *http.Request)
 	userID, _ := userIDFromContext(r.Context())
 
 	rows, err := s.pool.Query(r.Context(),
-		`SELECT DISTINCT ON (lower(exercise_name)) exercise_name FROM workout_session_sets
+		`SELECT DISTINCT exercise_name FROM workout_session_sets
 		 WHERE user_id = $1 ORDER BY lower(exercise_name)`, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load exercise names")

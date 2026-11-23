@@ -1,6 +1,4 @@
-ALTER TABLE todos ADD COLUMN status text NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done'));
-ALTER TABLE todos ADD COLUMN priority text NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high'));
-
-UPDATE todos SET status = 'done' WHERE completed;
-
+ALTER TABLE todos ADD COLUMN status varchar(20) NOT NULL DEFAULT 'todo';
+ALTER TABLE todos ADD COLUMN priority varchar(20) NOT NULL DEFAULT 'medium';
+UPDATE todos SET status = 'done' WHERE completed = 1 OR completed = true;
 ALTER TABLE todos DROP COLUMN completed;

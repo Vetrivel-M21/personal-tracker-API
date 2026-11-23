@@ -4,19 +4,17 @@ import (
 	"context"
 	"net/http"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Server holds the shared dependencies every handler needs.
 type Server struct {
 	cfg     *Config
-	pool    *pgxpool.Pool
+	pool    *DB
 	limiter *RateLimiter
 }
 
 // NewServer constructs a Server ready to build routes from.
-func NewServer(cfg *Config, pool *pgxpool.Pool) *Server {
+func NewServer(cfg *Config, pool *DB) *Server {
 	return &Server{
 		cfg:     cfg,
 		pool:    pool,

@@ -8,10 +8,10 @@ import (
 	"aura/server/migrations"
 
 	"github.com/golang-migrate/migrate/v4"
-	pgx5migrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
+	mysqlmigrate "github.com/golang-migrate/migrate/v4/database/mysql"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/go-sql-driver/mysql"
 )
 
 // RunMigrations applies all pending embedded migrations against databaseURL.
@@ -23,24 +23,25 @@ func RunMigrations(databaseURL string) error {
 		return fmt.Errorf("load migration source: %w", err)
 	}
 
-	db, err := sql.Open("pgx", databaseURL)
+	dsn := parseMySQLDSN(databaseURL)
+	db, err := sql.Open("mysql", dsn)
 	if err != nil {
-		return fmt.Errorf("open db for migrations: %w", err)
+		return fmt.Errorf("open mysql for migrations: %w", err)
 	}
 	defer db.Close()
 
-	dbDriver, err := pgx5migrate.WithInstance(db, &pgx5migrate.Config{})
+	dbDriver, err := mysqlmigrate.WithInstance(db, &mysqlmigrate.Config{})
 	if err != nil {
-		return fmt.Errorf("create migrate db driver: %w", err)
+		return fmt.Errorf("create migrate mysql driver: %w", err)
 	}
 
-	m, err := migrate.NewWithInstance("iofs", sourceDriver, "pgx5", dbDriver)
+	m, err := migrate.NewWithInstance("iofs", sourceDriver, "mysql", dbDriver)
 	if err != nil {
 		return fmt.Errorf("create migrator: %w", err)
 	}
 
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("run migrations: %w", err)
+		return fmt.Errorf("run mysql migrations: %w", err)
 	}
 
 	return nil

@@ -1,9 +1,9 @@
 CREATE TABLE focus_sessions (
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    session_type text NOT NULL DEFAULT 'Focus' CHECK (session_type IN ('Focus', 'Meditation')),
-    duration_minutes integer NOT NULL CHECK (duration_minutes >= 1 AND duration_minutes <= 180),
-    completed_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE INDEX focus_sessions_user_completed_idx ON focus_sessions (user_id, completed_at DESC);
+    id varchar(36) PRIMARY KEY,
+    user_id varchar(36) NOT NULL,
+    session_type varchar(30) NOT NULL DEFAULT 'Focus',
+    duration_minutes integer NOT NULL,
+    completed_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    KEY focus_sessions_user_completed_idx (user_id, completed_at DESC),
+    CONSTRAINT fk_focus_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

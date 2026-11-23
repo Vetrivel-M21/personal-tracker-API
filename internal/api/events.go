@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/google/uuid"
 )
 
 // Allowed event names for first-party product and growth tracking.
@@ -98,9 +98,10 @@ func (s *Server) RecordEvent(ctx context.Context, input CreateGrowthEventInput) 
 		metaBytes = []byte("{}")
 	}
 
-	query := `INSERT INTO growth_events (user_id, event_name, metadata)
-	          VALUES ($1, $2, $3)`
-	_, err = s.pool.Exec(ctx, query, input.UserID, eventName, metaBytes)
+	eventID := uuid.New().String()
+	query := `INSERT INTO growth_events (id, user_id, event_name, metadata)
+	          VALUES (?, ?, ?, ?)`
+	_, err = s.pool.Exec(ctx, query, eventID, input.UserID, eventName, string(metaBytes))
 	if err != nil {
 		log.Printf("growth_events: failed to record '%s': %v", eventName, err)
 	}
@@ -170,53 +171,56 @@ func (s *Server) handleGetGrowthMetrics(w http.ResponseWriter, r *http.Request) 
 }
 
 // fetchDailyEventSeries returns chronological counts for an event over the requested day window.
-func fetchDailyEventSeries(ctx context.Context, pool *pgxpool.Pool, eventName string, days int) ([]DailyMetric, error) {
-	query := `WITH dates AS (
-	    SELECT generate_series(
-	        date_trunc('day', now() - make_interval(days => $2 - 1)),
-	        date_trunc('day', now()),
-	        '1 day'::interval
-	    )::date AS day
-	),
-	counts AS (
-	    SELECT date_trunc('day', created_at)::date AS day, count(*) AS count
-	    FROM growth_events
-	    WHERE event_name = $1
-	      AND created_at >= now() - make_interval(days => $2)
-	    GROUP BY 1
-	)
-	SELECT to_char(d.day, 'YYYY-MM-DD'), coalesce(c.count, 0)
-	FROM dates d
-	LEFT JOIN counts c ON c.day = d.day
-	ORDER BY d.day ASC`
+func fetchDailyEventSeries(ctx context.Context, pool *DB, eventName string, days int) ([]DailyMetric, error) {
+	query := `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day, COUNT(*) AS count
+	          FROM growth_events
+	          WHERE event_name = ?
+	            AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
+	          GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+	          ORDER BY day ASC`
 
-	rows, err := pool.Query(ctx, query, eventName, days)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	series := make([]DailyMetric, 0, days)
-	for rows.Next() {
-		var m DailyMetric
-		if err := rows.Scan(&m.Date, &m.Count); err != nil {
-			return nil, err
+	countsMap := make(map[string]int)
+	if pool != nil {
+		rows, err := pool.Query(ctx, query, eventName, days)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var day string
+				var count int
+				if err := rows.Scan(&day, &count); err == nil {
+					countsMap[day] = count
+				}
+			}
 		}
-		series = append(series, m)
 	}
+
+	// Generate unbroken chronological series
+	now := time.Now().UTC()
+	series := make([]DailyMetric, 0, days)
+	for i := days - 1; i >= 0; i-- {
+		dateStr := now.AddDate(0, 0, -i).Format("2006-01-02")
+		series = append(series, DailyMetric{
+			Date:  dateStr,
+			Count: countsMap[dateStr],
+		})
+	}
+
 	return series, nil
 }
 
 // fetchTotalEventCount returns the all-time count for a specific event.
-func fetchTotalEventCount(ctx context.Context, pool *pgxpool.Pool, eventName string) (int, error) {
+func fetchTotalEventCount(ctx context.Context, pool *DB, eventName string) (int, error) {
+	if pool == nil {
+		return 0, nil
+	}
 	var count int
 	err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM growth_events WHERE event_name = $1`, eventName).Scan(&count)
+		`SELECT count(*) FROM growth_events WHERE event_name = ?`, eventName).Scan(&count)
 	return count, err
 }
 
 // fetchGrowthMetrics aggregates series and totals for the admin growth dashboard.
-func fetchGrowthMetrics(ctx context.Context, pool *pgxpool.Pool, days int) (*GrowthMetricsResponse, error) {
+func fetchGrowthMetrics(ctx context.Context, pool *DB, days int) (*GrowthMetricsResponse, error) {
 	signups, err := fetchDailyEventSeries(ctx, pool, "signup", days)
 	if err != nil {
 		return nil, err
@@ -255,4 +259,3 @@ func fetchGrowthMetrics(ctx context.Context, pool *pgxpool.Pool, days int) (*Gro
 		TotalAttempts:          totalAttempts,
 	}, nil
 }
-

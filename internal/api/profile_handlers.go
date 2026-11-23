@@ -135,16 +135,22 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	var createdAt time.Time
 	var area, district, state *string
 	var referralCode string
-	err := s.pool.QueryRow(r.Context(),
+	_, err := s.pool.Exec(r.Context(),
 		`UPDATE users SET display_name = $2, date_of_birth = COALESCE($3, date_of_birth),
 		   profile_private = COALESCE($4, profile_private), hide_habits = COALESCE($5, hide_habits),
 		   area = COALESCE($6, area), district = COALESCE($7, district), state = COALESCE($8, state),
 		   updated_at = now()
-		 WHERE id = $1
-		 RETURNING xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		           area, district, state, referral_code, is_admin`,
+		 WHERE id = $1`,
 		userID, displayName, dobParam, req.ProfilePrivate, req.HideHabits,
-		req.Area, req.District, req.State).
+		req.Area, req.District, req.State)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update profile")
+		return
+	}
+
+	err = s.pool.QueryRow(r.Context(),
+		`SELECT xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
+		        area, district, state, referral_code, is_admin FROM users WHERE id = $1`, userID).
 		Scan(&xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
 			&area, &district, &state, &referralCode, &isAdmin)
 	if err != nil {

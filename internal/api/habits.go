@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type habitResponse struct {
@@ -91,11 +93,17 @@ func (s *Server) handleCreateHabit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var h habitResponse
-	var createdAt time.Time
-	err := s.pool.QueryRow(r.Context(),
-		`INSERT INTO habits (user_id, name, color, icon, schedule) VALUES ($1,$2,$3,$4,$5)
-		 RETURNING id, name, color, icon, schedule, created_at`,
-		userID, name, color, icon, schedule).Scan(&h.ID, &h.Name, &h.Color, &h.Icon, &h.Schedule, &createdAt)
+	h.ID = uuid.New().String()
+	h.Name = name
+	h.Color = color
+	h.Icon = icon
+	h.Schedule = schedule
+	now := time.Now().UTC()
+	h.CreatedAt = now.Format(time.RFC3339)
+
+	_, err := s.pool.Exec(r.Context(),
+		`INSERT INTO habits (id, user_id, name, color, icon, schedule, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		h.ID, userID, name, color, icon, schedule, now)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, http.StatusConflict, "a habit with this name already exists")
@@ -104,7 +112,6 @@ func (s *Server) handleCreateHabit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create habit")
 		return
 	}
-	h.CreatedAt = createdAt.Format(time.RFC3339)
 
 	writeJSON(w, http.StatusCreated, h)
 }
@@ -134,24 +141,33 @@ func (s *Server) handleUpdateHabit(w http.ResponseWriter, r *http.Request) {
 		req.Name = &trimmed
 	}
 
-	var h habitResponse
-	var createdAt time.Time
-	var archivedAt *time.Time
-	err := s.pool.QueryRow(r.Context(),
+	tag, err := s.pool.Exec(r.Context(),
 		`UPDATE habits SET
 		   name = COALESCE($3, name),
 		   color = COALESCE($4, color),
 		   icon = COALESCE($5, icon),
 		   schedule = COALESCE($6, schedule)
-		 WHERE id = $1 AND user_id = $2
-		 RETURNING id, name, color, icon, schedule, archived_at, created_at`,
-		id, userID, req.Name, req.Color, req.Icon, req.Schedule).
-		Scan(&h.ID, &h.Name, &h.Color, &h.Icon, &h.Schedule, &archivedAt, &createdAt)
+		 WHERE id = $1 AND user_id = $2`,
+		id, userID, req.Name, req.Color, req.Icon, req.Schedule)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, http.StatusConflict, "a habit with this name already exists")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "failed to update habit")
+		return
+	}
+	if rowsAffected(tag) == 0 {
+		writeError(w, http.StatusNotFound, "habit not found")
+		return
+	}
+
+	var h habitResponse
+	var createdAt time.Time
+	var archivedAt *time.Time
+	if err := s.pool.QueryRow(r.Context(),
+		`SELECT id, name, color, icon, schedule, archived_at, created_at FROM habits WHERE id = $1 AND user_id = $2`,
+		id, userID).Scan(&h.ID, &h.Name, &h.Color, &h.Icon, &h.Schedule, &archivedAt, &createdAt); err != nil {
 		writeError(w, http.StatusNotFound, "habit not found")
 		return
 	}
@@ -178,7 +194,7 @@ func (s *Server) handleDeleteHabit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete habit")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if rowsAffected(tag) == 0 {
 		writeError(w, http.StatusNotFound, "habit not found")
 		return
 	}
@@ -190,13 +206,23 @@ func (s *Server) handleRestoreHabit(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 	id := r.PathValue("id")
 
+	tag, err := s.pool.Exec(r.Context(),
+		`UPDATE habits SET archived_at = NULL WHERE id = $1 AND user_id = $2 AND archived_at IS NOT NULL`,
+		id, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to restore habit")
+		return
+	}
+	if rowsAffected(tag) == 0 {
+		writeError(w, http.StatusNotFound, "archived habit not found")
+		return
+	}
+
 	var h habitResponse
 	var createdAt time.Time
-	err := s.pool.QueryRow(r.Context(),
-		`UPDATE habits SET archived_at = NULL WHERE id = $1 AND user_id = $2 AND archived_at IS NOT NULL
-		 RETURNING id, name, color, icon, schedule, created_at`,
-		id, userID).Scan(&h.ID, &h.Name, &h.Color, &h.Icon, &h.Schedule, &createdAt)
-	if err != nil {
+	if err := s.pool.QueryRow(r.Context(),
+		`SELECT id, name, color, icon, schedule, created_at FROM habits WHERE id = $1 AND user_id = $2`,
+		id, userID).Scan(&h.ID, &h.Name, &h.Color, &h.Icon, &h.Schedule, &createdAt); err != nil {
 		writeError(w, http.StatusNotFound, "archived habit not found")
 		return
 	}
