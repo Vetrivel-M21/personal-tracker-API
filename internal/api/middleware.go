@@ -108,8 +108,8 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
-// loggingMiddleware logs method, path, status and duration for every
-// request.
+// loggingMiddleware logs client IP, method, path, status and duration for every
+// request, without logging sensitive data (tokens, credentials, headers, bodies).
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -117,7 +117,9 @@ func loggingMiddleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(rec, r)
 
-		log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.status, time.Since(start))
+		ip := clientIP(r)
+		duration := time.Since(start).Round(time.Millisecond)
+		log.Printf("%s %s %s %d %s", ip, r.Method, r.URL.Path, rec.status, duration)
 	})
 }
 

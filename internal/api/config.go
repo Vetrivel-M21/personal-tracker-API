@@ -3,6 +3,8 @@ package api
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 )
 
 // Config holds process configuration loaded from environment variables.
@@ -24,6 +26,34 @@ type Config struct {
 	SMTPUsername string
 	SMTPPassword string
 	SMTPFrom     string
+
+	// Rate limiting
+	RateLimitEnabled              bool
+	RateLimitLoginPerMinute       int
+	RateLimitSignupPerHour        int
+	RateLimitPasswordResetPerHour int
+	RateLimitWritePerMinute       int
+}
+
+func parseEnvInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
+}
+
+func parseEnvBool(key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	v = strings.ToLower(v)
+	return v == "true" || v == "1" || v == "yes"
 }
 
 // LoadConfig reads configuration from environment variables. DATABASE_URL,
@@ -40,6 +70,12 @@ func LoadConfig() (*Config, error) {
 		SMTPUsername:   os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:   os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:       os.Getenv("SMTP_FROM"),
+
+		RateLimitEnabled:              parseEnvBool("RATE_LIMIT_ENABLED", true),
+		RateLimitLoginPerMinute:       parseEnvInt("RATE_LIMIT_LOGIN_PER_MINUTE", 10),
+		RateLimitSignupPerHour:        parseEnvInt("RATE_LIMIT_SIGNUP_PER_HOUR", 10),
+		RateLimitPasswordResetPerHour: parseEnvInt("RATE_LIMIT_PASSWORD_RESET_PER_HOUR", 5),
+		RateLimitWritePerMinute:       parseEnvInt("RATE_LIMIT_WRITE_PER_MINUTE", 60),
 	}
 
 	if cfg.DatabaseURL == "" {

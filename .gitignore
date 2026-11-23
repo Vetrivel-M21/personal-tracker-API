@@ -1,0 +1,35 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Binaries and executables
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+server_p
+server_p.exe
+bin/
+dist/
+
+# Test binaries and coverage
+*.test
+*.out
+coverage.html
+
+# Go workspace and caches
+/vendor/
+
+# OS and Editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.log
+tmp/
+

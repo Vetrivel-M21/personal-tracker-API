@@ -10,13 +10,18 @@ import (
 
 // Server holds the shared dependencies every handler needs.
 type Server struct {
-	cfg  *Config
-	pool *pgxpool.Pool
+	cfg     *Config
+	pool    *pgxpool.Pool
+	limiter *RateLimiter
 }
 
 // NewServer constructs a Server ready to build routes from.
 func NewServer(cfg *Config, pool *pgxpool.Pool) *Server {
-	return &Server{cfg: cfg, pool: pool}
+	return &Server{
+		cfg:     cfg,
+		pool:    pool,
+		limiter: NewRateLimiter(cfg),
+	}
 }
 
 // PurgeExpiredSessions deletes session rows expired more than 30 days ago.
@@ -118,6 +123,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/workouts/exercise-history/{name}", s.handleGetExerciseHistory)
 
 	var handler http.Handler = mux
+	handler = s.rateLimitMiddleware(handler)
 	handler = s.withAuthExceptPublic(handler)
 	handler = s.requireOrigin(handler)
 	handler = loggingMiddleware(handler)
