@@ -160,6 +160,24 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Growth & viral loop telemetry
+	_ = s.RecordEvent(r.Context(), CreateGrowthEventInput{
+		UserID:    &userID,
+		EventName: "signup",
+		Metadata: map[string]any{
+			"method": "password",
+		},
+	})
+	if invitedBy != nil {
+		_ = s.RecordEvent(r.Context(), CreateGrowthEventInput{
+			UserID:    &userID,
+			EventName: "invited_signup",
+			Metadata: map[string]any{
+				"inviter_id": *invitedBy,
+			},
+		})
+	}
+
 	if sendErr := sendVerificationEmail(s.cfg, email, code); sendErr != nil {
 		// The account exists and the code is stored either way - "Resend
 		// Code" on the frontend is the recovery path for a transient send

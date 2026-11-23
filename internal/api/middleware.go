@@ -98,9 +98,9 @@ func (s *Server) requireOrigin(next http.Handler) http.Handler {
 					}
 				}
 
-				// 2. Unauthenticated mobile auth endpoints (login, signup, etc.)
+				// 2. Unauthenticated mobile auth endpoints (login, signup, etc.) and telemetry events
 				// Safe to skip Origin check ONLY if no auth cookies are present.
-				if strings.HasPrefix(r.URL.Path, "/api/auth/") {
+				if strings.HasPrefix(r.URL.Path, "/api/auth/") || r.URL.Path == "/api/events" {
 					hasCookie := false
 					if c, err := r.Cookie("access_token"); err == nil && c.Value != "" {
 						hasCookie = true

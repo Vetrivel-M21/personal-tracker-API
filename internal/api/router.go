@@ -30,8 +30,8 @@ func (s *Server) PurgeExpiredSessions(ctx context.Context) error {
 	return purgeExpiredSessions(ctx, s.pool)
 }
 
-// withAuthExceptPublic wraps next with requireAuth, except for /healthz and
-// /api/auth/* which must remain reachable without a session.
+// withAuthExceptPublic wraps next with requireAuth, except for /healthz,
+// /api/auth/*, and optional-auth endpoints which remain reachable without a session.
 func (s *Server) withAuthExceptPublic(next http.Handler) http.Handler {
 	protected := s.requireAuth(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +39,19 @@ func (s *Server) withAuthExceptPublic(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+
+		// Optional-auth endpoints: allow anonymous access, enrich with user id if valid token exists
+		if (r.URL.Path == "/api/events" && r.Method == http.MethodPost) ||
+			(r.URL.Path == "/api/competition/leaderboard" && r.Method == http.MethodGet) {
+			if token, ok := accessTokenFromRequest(r); ok {
+				if uid, err := parseAccessToken(s.cfg.JWTSecret, token); err == nil {
+					r = r.WithContext(contextWithUserID(r.Context(), uid))
+				}
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		protected.ServeHTTP(w, r)
 	})
 }
@@ -131,7 +144,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/attempts/pending", s.handleAdminListPendingAttempts)
 	mux.HandleFunc("PATCH /api/admin/attempts/{id}", s.handleAdminReviewAttempt)
 
-	// Referrals & invite stats
+	// Referrals, viral growth & telemetry
+	mux.HandleFunc("POST /api/events", s.handleRecordEvent)
+	mux.HandleFunc("GET /api/events/stats", s.handleGetGrowthMetrics)
 	mux.HandleFunc("GET /api/referrals/stats", s.handleGetReferralStats)
 
 	var handler http.Handler = mux

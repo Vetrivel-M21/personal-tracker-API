@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	maxRepsAllowed = 5000
-	maxAttemptsPerHour = 15
+	maxRepsAllowed          = 5000
+	maxAttemptsPerHour      = 15
 	defaultLeaderboardLimit = 50
-	maxLeaderboardLimit = 100
+	maxLeaderboardLimit     = 100
 )
 
 // Attempt represents a max-rep challenge attempt.
@@ -43,6 +44,55 @@ type submitAttemptRequest struct {
 	Reps      int     `json:"reps"`
 	ProofType string  `json:"proof_type"`
 	VideoURL  *string `json:"video_url"`
+}
+
+type reviewAttemptRequest struct {
+	Status      string  `json:"status"`
+	ReviewNotes *string `json:"review_notes"`
+}
+
+// LeaderboardEntry represents a ranked competitor in the challenge leaderboard.
+type LeaderboardEntry struct {
+	Rank        int     `json:"rank"`
+	UserID      string  `json:"user_id"`
+	DisplayName string  `json:"display_name"`
+	Username    string  `json:"username"`
+	Area        *string `json:"area"`
+	District    *string `json:"district"`
+	State       *string `json:"state"`
+	BestReps    int     `json:"best_reps"`
+}
+
+// LeaderboardResponse holds the paginated leaderboard and the caller's rank.
+type LeaderboardResponse struct {
+	Exercise string             `json:"exercise"`
+	Scope    string             `json:"scope"`
+	Period   string             `json:"period"`
+	Total    int                `json:"total"`
+	Limit    int                `json:"limit"`
+	Offset   int                `json:"offset"`
+	Entries  []LeaderboardEntry `json:"entries"`
+	MyRank   *LeaderboardEntry  `json:"my_rank,omitempty"`
+}
+
+type leaderboardParams struct {
+	Exercise string
+	Scope    string
+	Period   string
+	Area     *string
+	District *string
+	State    *string
+	Since    *time.Time
+	Limit    int
+	Offset   int
+}
+
+// ReferralStatsResponse represents the invite summary for the caller.
+type ReferralStatsResponse struct {
+	ReferralCode           string `json:"referral_code"`
+	InviteCount            int    `json:"invite_count"`
+	VerifiedInvitesCount   int    `json:"verified_invites_count"`
+	ActiveCompetitorsCount int    `json:"active_competitors_count"`
 }
 
 // validateAttemptInput enforces domain rules for rep counts, exercise type, and proof.
@@ -98,6 +148,18 @@ func (s *Server) handleSubmitAttempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Record growth event asynchronously for telemetry
+	_ = s.RecordEvent(r.Context(), CreateGrowthEventInput{
+		UserID:    &userID,
+		EventName: "attempt_submitted",
+		Metadata: map[string]any{
+			"attempt_id": attemptID,
+			"exercise":   exercise,
+			"reps":       req.Reps,
+			"proof_type": proofType,
+		},
+	})
+
 	writeJSON(w, http.StatusCreated, Attempt{
 		ID:        attemptID,
 		UserID:    userID,
@@ -135,6 +197,16 @@ func (s *Server) handleListMyAttempts(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
+	attempts, err := scanUserAttempts(rows)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to scan attempt")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, attempts)
+}
+
+func scanUserAttempts(rows pgx.Rows) ([]Attempt, error) {
 	attempts := make([]Attempt, 0)
 	for rows.Next() {
 		var a Attempt
@@ -143,8 +215,7 @@ func (s *Server) handleListMyAttempts(w http.ResponseWriter, r *http.Request) {
 		var verifiedBy *string
 		if err := rows.Scan(&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
 			&a.Status, &createdAt, &verifiedAt, &verifiedBy, &a.ReviewNotes); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to scan attempt")
-			return
+			return nil, err
 		}
 		a.CreatedAt = createdAt.Format(time.RFC3339)
 		if verifiedAt != nil {
@@ -154,8 +225,7 @@ func (s *Server) handleListMyAttempts(w http.ResponseWriter, r *http.Request) {
 		a.VerifiedBy = verifiedBy
 		attempts = append(attempts, a)
 	}
-
-	writeJSON(w, http.StatusOK, attempts)
+	return attempts, nil
 }
 
 // isUserAdmin reports whether the caller has administrator privileges.
@@ -203,25 +273,28 @@ func (s *Server) handleAdminListPendingAttempts(w http.ResponseWriter, r *http.R
 	}
 	defer rows.Close()
 
+	attempts, err := scanAdminPendingAttempts(rows)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to scan attempt")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, attempts)
+}
+
+func scanAdminPendingAttempts(rows pgx.Rows) ([]Attempt, error) {
 	attempts := make([]Attempt, 0)
 	for rows.Next() {
 		var a Attempt
 		var createdAt time.Time
 		if err := rows.Scan(&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
 			&a.Status, &createdAt, &a.DisplayName, &a.Username, &a.Area, &a.District, &a.State); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to scan attempt")
-			return
+			return nil, err
 		}
 		a.CreatedAt = createdAt.Format(time.RFC3339)
 		attempts = append(attempts, a)
 	}
-
-	writeJSON(w, http.StatusOK, attempts)
-}
-
-type reviewAttemptRequest struct {
-	Status      string  `json:"status"`
-	ReviewNotes *string `json:"review_notes"`
+	return attempts, nil
 }
 
 // handleAdminReviewAttempt allows an admin to verify or reject an attempt.
@@ -281,42 +354,6 @@ func (s *Server) handleAdminReviewAttempt(w http.ResponseWriter, r *http.Request
 	a.VerifiedBy = verifiedBy
 
 	writeJSON(w, http.StatusOK, a)
-}
-
-// LeaderboardEntry represents a ranked competitor in the challenge leaderboard.
-type LeaderboardEntry struct {
-	Rank        int     `json:"rank"`
-	UserID      string  `json:"user_id"`
-	DisplayName string  `json:"display_name"`
-	Username    string  `json:"username"`
-	Area        *string `json:"area"`
-	District    *string `json:"district"`
-	State       *string `json:"state"`
-	BestReps    int     `json:"best_reps"`
-}
-
-// LeaderboardResponse holds the paginated leaderboard and the caller's rank.
-type LeaderboardResponse struct {
-	Exercise string             `json:"exercise"`
-	Scope    string             `json:"scope"`
-	Period   string             `json:"period"`
-	Total    int                `json:"total"`
-	Limit    int                `json:"limit"`
-	Offset   int                `json:"offset"`
-	Entries  []LeaderboardEntry `json:"entries"`
-	MyRank   *LeaderboardEntry  `json:"my_rank,omitempty"`
-}
-
-type leaderboardParams struct {
-	Exercise string
-	Scope    string
-	Period   string
-	Area     *string
-	District *string
-	State    *string
-	Since    *time.Time
-	Limit    int
-	Offset   int
 }
 
 // parseLeaderboardParams extracts and validates all query parameters for the leaderboard.
@@ -385,47 +422,42 @@ func parseLeaderboardParams(r *http.Request) (leaderboardParams, error) {
 	}, nil
 }
 
-// handleGetChallengeLeaderboard returns ranked verified attempts filtered by scope and period.
-// Ranking is executed entirely within PostgreSQL using SQL window functions for O(1) memory overhead.
-func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Request) {
-	userID, _ := userIDFromContext(r.Context())
+// resolveLocationScope extracts filtering criteria based on user territory fallback.
+func resolveLocationScope(ctx context.Context, pool *pgxpool.Pool, userID string, params leaderboardParams) (state, district, area *string) {
+	userArea := params.Area
+	userDistrict := params.District
+	userState := params.State
 
-	params, err := parseLeaderboardParams(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Auto-populate location from profile if needed and not supplied
-	if params.Scope != "all" && (params.Area == nil || params.District == nil || params.State == nil) && userID != "" {
-		var userArea, userDistrict, userState *string
-		_ = s.pool.QueryRow(r.Context(),
-			`SELECT area, district, state FROM users WHERE id = $1`, userID).
-			Scan(&userArea, &userDistrict, &userState)
-		if params.Area == nil && userArea != nil {
-			params.Area = userArea
+	if params.Scope != "all" && (userArea == nil || userDistrict == nil || userState == nil) && userID != "" && pool != nil {
+		var dbArea, dbDistrict, dbState *string
+		_ = pool.QueryRow(ctx, `SELECT area, district, state FROM users WHERE id = $1`, userID).
+			Scan(&dbArea, &dbDistrict, &dbState)
+		if userArea == nil {
+			userArea = dbArea
 		}
-		if params.District == nil && userDistrict != nil {
-			params.District = userDistrict
+		if userDistrict == nil {
+			userDistrict = dbDistrict
 		}
-		if params.State == nil && userState != nil {
-			params.State = userState
+		if userState == nil {
+			userState = dbState
 		}
 	}
 
-	// Filter based on scope
-	var filterArea, filterDistrict, filterState *string
 	switch params.Scope {
 	case "area":
-		filterArea = params.Area
-		filterDistrict = params.District
-		filterState = params.State
+		return userState, userDistrict, userArea
 	case "district":
-		filterDistrict = params.District
-		filterState = params.State
+		return userState, userDistrict, nil
 	case "state":
-		filterState = params.State
+		return userState, nil, nil
+	default:
+		return nil, nil, nil
 	}
+}
+
+// executeLeaderboardQuery executes PostgreSQL window-ranked leaderboard aggregation.
+func executeLeaderboardQuery(ctx context.Context, pool *pgxpool.Pool, params leaderboardParams,
+	state, district, area *string, callerUUID any) ([]LeaderboardEntry, int, error) {
 
 	query := `WITH user_best AS (
 	    SELECT
@@ -476,15 +508,9 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 	ORDER BY rank ASC, latest_attempt_at ASC
 	LIMIT $7 OFFSET $8`
 
-	var callerUUID any = nil
-	if userID != "" {
-		callerUUID = userID
-	}
-
-	rows, err := s.pool.Query(r.Context(), query, params.Exercise, callerUUID, params.Since, filterState, filterDistrict, filterArea, params.Limit, params.Offset)
+	rows, err := pool.Query(ctx, query, params.Exercise, callerUUID, params.Since, state, district, area, params.Limit, params.Offset)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to load leaderboard: %v", err))
-		return
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -494,10 +520,85 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 	for rows.Next() {
 		var e LeaderboardEntry
 		if err := rows.Scan(&e.Rank, &e.UserID, &e.DisplayName, &e.Username, &e.Area, &e.District, &e.State, &e.BestReps, &total); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to scan leaderboard entry")
-			return
+			return nil, 0, err
 		}
 		entries = append(entries, e)
+	}
+
+	return entries, total, nil
+}
+
+// executeCallerRankQuery fetches the caller's rank in the selected leaderboard partition.
+func executeCallerRankQuery(ctx context.Context, pool *pgxpool.Pool, params leaderboardParams,
+	state, district, area *string, userID string) (*LeaderboardEntry, error) {
+
+	query := `WITH user_best AS (
+	    SELECT
+	        u.id AS user_id,
+	        u.display_name,
+	        u.username,
+	        u.area,
+	        u.district,
+	        u.state,
+	        MAX(m.reps) AS best_reps,
+	        MAX(m.created_at) AS latest_attempt_at
+	    FROM users u
+	    JOIN max_rep_attempts m ON m.user_id = u.id
+	    WHERE m.status = 'verified'
+	      AND m.exercise = $1
+	      AND ($2::timestamptz IS NULL OR m.created_at >= $2)
+	      AND ($3::text IS NULL OR lower(u.state) = lower($3))
+	      AND ($4::text IS NULL OR lower(u.district) = lower($4))
+	      AND ($5::text IS NULL OR lower(u.area) = lower($5))
+	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
+	),
+	ranked AS (
+	    SELECT
+	        user_id,
+	        display_name,
+	        username,
+	        area,
+	        district,
+	        state,
+	        best_reps,
+	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS rank
+	    FROM user_best
+	)
+	SELECT rank, user_id, display_name, username, area, district, state, best_reps
+	FROM ranked
+	WHERE user_id = $6::uuid`
+
+	var myRank LeaderboardEntry
+	err := pool.QueryRow(ctx, query, params.Exercise, params.Since, state, district, area, userID).
+		Scan(&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username, &myRank.Area, &myRank.District, &myRank.State, &myRank.BestReps)
+	if err != nil {
+		return nil, err
+	}
+	return &myRank, nil
+}
+
+// handleGetChallengeLeaderboard returns ranked verified attempts filtered by scope and period.
+// Built cleanly using isolated scope resolution, windowed query execution, and optional caller ranking.
+func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r.Context())
+
+	params, err := parseLeaderboardParams(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	state, district, area := resolveLocationScope(r.Context(), s.pool, userID, params)
+
+	var callerUUID any = nil
+	if userID != "" {
+		callerUUID = userID
+	}
+
+	entries, total, err := executeLeaderboardQuery(r.Context(), s.pool, params, state, district, area, callerUUID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to load leaderboard: %v", err))
+		return
 	}
 
 	resp := LeaderboardResponse{
@@ -510,95 +611,43 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 		Entries:  entries,
 	}
 
-	// Fetch caller's individual rank if authenticated
 	if userID != "" {
-		myRankQuery := `WITH user_best AS (
-		    SELECT
-		        u.id AS user_id,
-		        u.display_name,
-		        u.username,
-		        u.area,
-		        u.district,
-		        u.state,
-		        MAX(m.reps) AS best_reps,
-		        MAX(m.created_at) AS latest_attempt_at
-		    FROM users u
-		    JOIN max_rep_attempts m ON m.user_id = u.id
-		    WHERE m.status = 'verified'
-		      AND m.exercise = $1
-		      AND ($2::timestamptz IS NULL OR m.created_at >= $2)
-		      AND ($3::text IS NULL OR lower(u.state) = lower($3))
-		      AND ($4::text IS NULL OR lower(u.district) = lower($4))
-		      AND ($5::text IS NULL OR lower(u.area) = lower($5))
-		    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
-		),
-		ranked AS (
-		    SELECT
-		        user_id,
-		        display_name,
-		        username,
-		        area,
-		        district,
-		        state,
-		        best_reps,
-		        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS rank
-		    FROM user_best
-		)
-		SELECT rank, user_id, display_name, username, area, district, state, best_reps
-		FROM ranked
-		WHERE user_id = $6::uuid`
-
-		var myRank LeaderboardEntry
-		err := s.pool.QueryRow(r.Context(), myRankQuery, params.Exercise, params.Since, filterState, filterDistrict, filterArea, userID).
-			Scan(&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username, &myRank.Area, &myRank.District, &myRank.State, &myRank.BestReps)
-		if err == nil {
-			resp.MyRank = &myRank
+		if myRank, err := executeCallerRankQuery(r.Context(), s.pool, params, state, district, area, userID); err == nil {
+			resp.MyRank = myRank
 		}
 	}
 
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// ReferralStatsResponse represents the invite summary for the caller.
-type ReferralStatsResponse struct {
-	ReferralCode           string `json:"referral_code"`
-	InviteCount            int    `json:"invite_count"`
-	VerifiedInvitesCount   int    `json:"verified_invites_count"`
-	ActiveCompetitorsCount int    `json:"active_competitors_count"`
-}
-
-// handleGetReferralStats returns referral and invite metrics for the caller.
+// handleGetReferralStats returns referral and invite metrics for the caller in a single roundtrip.
 func (s *Server) handleGetReferralStats(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 
-	var referralCode string
-	err := s.pool.QueryRow(r.Context(),
-		`SELECT referral_code FROM users WHERE id = $1`, userID).Scan(&referralCode)
+	query := `WITH ref_users AS (
+	    SELECT id, email_verified FROM users WHERE invited_by = $1
+	),
+	active_comps AS (
+	    SELECT DISTINCT m.user_id
+	    FROM max_rep_attempts m
+	    JOIN ref_users ru ON ru.id = m.user_id
+	    WHERE m.status = 'verified'
+	)
+	SELECT
+	    u.referral_code,
+	    (SELECT COUNT(*) FROM ref_users) AS invite_count,
+	    (SELECT COUNT(*) FROM ref_users WHERE email_verified = true) AS verified_invites_count,
+	    (SELECT COUNT(*) FROM active_comps) AS active_competitors_count
+	FROM users u
+	WHERE u.id = $1`
+
+	var resp ReferralStatsResponse
+	err := s.pool.QueryRow(r.Context(), query, userID).
+		Scan(&resp.ReferralCode, &resp.InviteCount, &resp.VerifiedInvitesCount, &resp.ActiveCompetitorsCount)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load referral info")
 		return
 	}
 
-	var inviteCount, verifiedInvitesCount, activeCompetitorsCount int
-
-	_ = s.pool.QueryRow(r.Context(),
-		`SELECT count(*) FROM users WHERE invited_by = $1`, userID).Scan(&inviteCount)
-
-	_ = s.pool.QueryRow(r.Context(),
-		`SELECT count(*) FROM users WHERE invited_by = $1 AND email_verified = true`, userID).
-		Scan(&verifiedInvitesCount)
-
-	_ = s.pool.QueryRow(r.Context(),
-		`SELECT count(DISTINCT u.id)
-		 FROM users u
-		 JOIN max_rep_attempts m ON m.user_id = u.id
-		 WHERE u.invited_by = $1 AND m.status = 'verified'`, userID).
-		Scan(&activeCompetitorsCount)
-
-	writeJSON(w, http.StatusOK, ReferralStatsResponse{
-		ReferralCode:           referralCode,
-		InviteCount:            inviteCount,
-		VerifiedInvitesCount:   verifiedInvitesCount,
-		ActiveCompetitorsCount: activeCompetitorsCount,
-	})
+	writeJSON(w, http.StatusOK, resp)
 }
