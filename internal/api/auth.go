@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -44,6 +45,19 @@ func verifyPassword(hash, password string) bool {
 // accessClaims is the JWT claim set for access tokens: {sub, exp, iat}.
 type accessClaims struct {
 	jwt.RegisteredClaims
+}
+
+// generateReferralCode produces an 8-character uppercase alphanumeric referral code.
+func generateReferralCode() string {
+	const charset = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "AURA" + time.Now().Format("0405")
+	}
+	for i := range b {
+		b[i] = charset[int(b[i])%len(charset)]
+	}
+	return string(b)
 }
 
 // generateAccessToken signs a 15-minute HS256 JWT with userID as its subject.
@@ -237,16 +251,23 @@ type refreshTokenRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-// refreshTokenFromRequest reads the refresh token from the refresh_token
-// cookie (the web flow), falling back to a {"refresh_token": "..."} JSON
-// body for clients that don't use cookies.
+// refreshTokenFromRequest reads the refresh token from:
+// 1. "X-Refresh-Token" header (convenient for mobile clients)
+// 2. "refresh_token" cookie (the web flow)
+// 3. {"refresh_token": "..."} JSON body (mobile/API clients)
 func refreshTokenFromRequest(r *http.Request) (string, bool) {
+	if headerToken := r.Header.Get("X-Refresh-Token"); headerToken != "" {
+		trimmed := strings.TrimSpace(headerToken)
+		if trimmed != "" {
+			return trimmed, true
+		}
+	}
 	if cookie, err := r.Cookie("refresh_token"); err == nil && cookie.Value != "" {
 		return cookie.Value, true
 	}
 	var body refreshTokenRequest
 	if err := decodeJSON(r, &body); err == nil && body.RefreshToken != "" {
-		return body.RefreshToken, true
+		return strings.TrimSpace(body.RefreshToken), true
 	}
 	return "", false
 }

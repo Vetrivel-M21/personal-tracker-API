@@ -60,12 +60,13 @@ func seedNewUserExtras(ctx context.Context, tx pgx.Tx, userID string) error {
 }
 
 type signupRequest struct {
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	DisplayName string `json:"display_name"`
-	Email       string `json:"email"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	DisplayName  string `json:"display_name"`
+	Email        string `json:"email"`
 	// DateOfBirth is ISO YYYY-MM-DD, matching an HTML <input type="date">.
-	DateOfBirth string `json:"date_of_birth"`
+	DateOfBirth  string `json:"date_of_birth"`
+	ReferralCode string `json:"referral_code,omitempty"`
 }
 
 // handleSignup creates the account but does NOT log the caller in - it
@@ -126,14 +127,25 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	codeHash := hashVerificationCode(code)
 	expiresAt := time.Now().Add(verificationCodeTTL)
 
+	var invitedBy *string
+	if refCode := strings.TrimSpace(req.ReferralCode); refCode != "" {
+		var referrerID string
+		if err := s.pool.QueryRow(r.Context(),
+			`SELECT id FROM users WHERE lower(referral_code) = lower($1)`, refCode).Scan(&referrerID); err == nil {
+			invitedBy = &referrerID
+		}
+	}
+	referralCode := generateReferralCode()
+
 	var userID string
 	err = withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
 		if insertErr := tx.QueryRow(r.Context(),
 			`INSERT INTO users (username, password_hash, display_name, email, date_of_birth, email_verified,
-			   email_verification_code_hash, email_verification_expires_at, email_verification_last_sent_at)
-			 VALUES ($1,$2,$3,$4,$5,false,$6,$7,now())
+			   email_verification_code_hash, email_verification_expires_at, email_verification_last_sent_at,
+			   referral_code, invited_by)
+			 VALUES ($1,$2,$3,$4,$5,false,$6,$7,now(),$8,$9)
 			 RETURNING id`,
-			req.Username, hash, displayName, email, dob, codeHash, expiresAt).Scan(&userID); insertErr != nil {
+			req.Username, hash, displayName, email, dob, codeHash, expiresAt, referralCode, invitedBy).Scan(&userID); insertErr != nil {
 			return insertErr
 		}
 
@@ -176,12 +188,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	var userID, hash, displayName string
 	var xp int
-	var hasPassword, emailVerified bool
+	var hasPassword, emailVerified, isAdmin bool
 	var dob *time.Time
 	var createdAt time.Time
+	var area, district, state *string
+	var referralCode string
 	err := s.pool.QueryRow(r.Context(),
-		`SELECT id, password_hash, display_name, xp, has_password, email_verified, date_of_birth, created_at FROM users WHERE lower(username) = lower($1)`,
-		req.Username).Scan(&userID, &hash, &displayName, &xp, &hasPassword, &emailVerified, &dob, &createdAt)
+		`SELECT id, password_hash, display_name, xp, has_password, email_verified, date_of_birth, created_at,
+		        area, district, state, referral_code, is_admin
+		 FROM users WHERE lower(username) = lower($1)`,
+		req.Username).Scan(&userID, &hash, &displayName, &xp, &hasPassword, &emailVerified, &dob, &createdAt,
+			&area, &district, &state, &referralCode, &isAdmin)
 	// Identical error for "no such user" and "wrong password" -- avoids
 	// username enumeration.
 	if err != nil || !verifyPassword(hash, req.Password) {
@@ -207,17 +224,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
-	writeJSON(w, http.StatusOK, authResponse{
-		meResponse: meResponse{
-			ID: userID, DisplayName: displayName, XP: xp,
-			Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
-			HasPassword: hasPassword,
-			DateOfBirth: dateOfBirth, Age: age,
-			CreatedAt: createdAt.Format(time.RFC3339),
-		},
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-	})
+	me := meResponse{
+		ID: userID, DisplayName: displayName, XP: xp,
+		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
+		HasPassword: hasPassword,
+		DateOfBirth: dateOfBirth, Age: age,
+		CreatedAt: createdAt.Format(time.RFC3339),
+		Area: area, District: district, State: state,
+		ReferralCode: referralCode, IsAdmin: isAdmin,
+	}
+
+	if isMobileClient(r) {
+		writeJSON(w, http.StatusOK, authResponse{
+			meResponse:   me,
+			AccessToken:  accessToken,
+			RefreshToken: refreshToken,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, me)
 }
 
 type verifyEmailRequest struct {
@@ -237,15 +263,19 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	var userID, displayName, codeHash string
 	var xp, attempts int
-	var emailVerified bool
+	var emailVerified, isAdmin bool
 	var expiresAt *time.Time
 	var dob *time.Time
 	var createdAt time.Time
+	var area, district, state *string
+	var referralCode string
 	err := s.pool.QueryRow(r.Context(),
 		`SELECT id, display_name, xp, email_verified, email_verification_code_hash,
-		        email_verification_expires_at, email_verification_attempts, date_of_birth, created_at
+		        email_verification_expires_at, email_verification_attempts, date_of_birth, created_at,
+		        area, district, state, referral_code, is_admin
 		 FROM users WHERE lower(username) = lower($1)`,
-		req.Username).Scan(&userID, &displayName, &xp, &emailVerified, &codeHash, &expiresAt, &attempts, &dob, &createdAt)
+		req.Username).Scan(&userID, &displayName, &xp, &emailVerified, &codeHash, &expiresAt, &attempts, &dob, &createdAt,
+			&area, &district, &state, &referralCode, &isAdmin)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid or expired code")
 		return
@@ -289,17 +319,26 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
-	writeJSON(w, http.StatusOK, authResponse{
-		meResponse: meResponse{
-			ID: userID, DisplayName: displayName, XP: xp,
-			Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
-			HasPassword: true,
-			DateOfBirth: dateOfBirth, Age: age,
-			CreatedAt: createdAt.Format(time.RFC3339),
-		},
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-	})
+	me := meResponse{
+		ID: userID, DisplayName: displayName, XP: xp,
+		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
+		HasPassword: true,
+		DateOfBirth: dateOfBirth, Age: age,
+		CreatedAt: createdAt.Format(time.RFC3339),
+		Area: area, District: district, State: state,
+		ReferralCode: referralCode, IsAdmin: isAdmin,
+	}
+
+	if isMobileClient(r) {
+		writeJSON(w, http.StatusOK, authResponse{
+			meResponse:   me,
+			AccessToken:  accessToken,
+			RefreshToken: refreshToken,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, me)
 }
 
 type resendVerificationRequest struct {
@@ -503,9 +542,15 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setAuthCookies(w, accessToken, newRefreshToken)
+	if isMobileClient(r) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"access_token":  accessToken,
+			"refresh_token": newRefreshToken,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
-		"access_token":  accessToken,
-		"refresh_token": newRefreshToken,
+		"status": "ok",
 	})
 }
 
@@ -540,15 +585,20 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 
 	var userID, displayName string
 	var xp int
-	var hasPassword bool
+	var hasPassword, isAdmin bool
 	var dob *time.Time
 	var createdAt time.Time
+	var area, district, state *string
+	var referralCode string
 	isNew := false
 
 	err = withTx(r.Context(), s.pool, func(tx pgx.Tx) error {
 		lookupErr := tx.QueryRow(r.Context(),
-			`SELECT id, display_name, xp, has_password, date_of_birth, created_at FROM users WHERE google_id = $1`,
-			identity.Sub).Scan(&userID, &displayName, &xp, &hasPassword, &dob, &createdAt)
+			`SELECT id, display_name, xp, has_password, date_of_birth, created_at,
+			        area, district, state, referral_code, is_admin
+			 FROM users WHERE google_id = $1`,
+			identity.Sub).Scan(&userID, &displayName, &xp, &hasPassword, &dob, &createdAt,
+				&area, &district, &state, &referralCode, &isAdmin)
 		if lookupErr == nil {
 			return nil
 		}
@@ -562,8 +612,10 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		linkErr := tx.QueryRow(r.Context(),
 			`UPDATE users SET google_id = $1, updated_at = now()
 			 WHERE lower(email) = lower($2) AND google_id IS NULL
-			 RETURNING id, display_name, xp, has_password, date_of_birth, created_at`,
-			identity.Sub, identity.Email).Scan(&userID, &displayName, &xp, &hasPassword, &dob, &createdAt)
+			 RETURNING id, display_name, xp, has_password, date_of_birth, created_at,
+			           area, district, state, referral_code, is_admin`,
+			identity.Sub, identity.Email).Scan(&userID, &displayName, &xp, &hasPassword, &dob, &createdAt,
+				&area, &district, &state, &referralCode, &isAdmin)
 		if linkErr == nil {
 			return nil
 		}
@@ -585,17 +637,20 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		if hashErr != nil {
 			return hashErr
 		}
+		newRefCode := generateReferralCode()
 
 		if insertErr := tx.QueryRow(r.Context(),
-			`INSERT INTO users (username, password_hash, display_name, google_id, email, has_password)
-			 VALUES ($1,$2,$3,$4,$5,false)
+			`INSERT INTO users (username, password_hash, display_name, google_id, email, has_password, referral_code)
+			 VALUES ($1,$2,$3,$4,$5,false,$6)
 			 RETURNING id, created_at`,
-			username, hash, name, identity.Sub, identity.Email).Scan(&userID, &createdAt); insertErr != nil {
+			username, hash, name, identity.Sub, identity.Email, newRefCode).Scan(&userID, &createdAt); insertErr != nil {
 			return insertErr
 		}
 		displayName = name
 		xp = 0
 		hasPassword = false
+		referralCode = newRefCode
+		isAdmin = false
 		isNew = true
 
 		return seedNewUserExtras(r.Context(), tx, userID)
@@ -623,17 +678,26 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
-	writeJSON(w, status, authResponse{
-		meResponse: meResponse{
-			ID: userID, DisplayName: displayName, XP: xp,
-			Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
-			HasPassword: hasPassword,
-			DateOfBirth: dateOfBirth, Age: age,
-			CreatedAt: createdAt.Format(time.RFC3339),
-		},
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-	})
+	me := meResponse{
+		ID: userID, DisplayName: displayName, XP: xp,
+		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
+		HasPassword: hasPassword,
+		DateOfBirth: dateOfBirth, Age: age,
+		CreatedAt: createdAt.Format(time.RFC3339),
+		Area: area, District: district, State: state,
+		ReferralCode: referralCode, IsAdmin: isAdmin,
+	}
+
+	if isMobileClient(r) {
+		writeJSON(w, status, authResponse{
+			meResponse:   me,
+			AccessToken:  accessToken,
+			RefreshToken: refreshToken,
+		})
+		return
+	}
+
+	writeJSON(w, status, me)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {

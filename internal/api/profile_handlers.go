@@ -30,6 +30,15 @@ type meResponse struct {
 	ProfilePrivate bool   `json:"profile_private"`
 	HideHabits     bool   `json:"hide_habits"`
 	CreatedAt      string `json:"created_at"`
+
+	// Location fields
+	Area     *string `json:"area"`
+	District *string `json:"district"`
+	State    *string `json:"state"`
+
+	// Referral & Roles
+	ReferralCode string `json:"referral_code"`
+	IsAdmin      bool   `json:"is_admin"`
 }
 
 // formatDOBAndAge converts a nullable birth date into the (date_of_birth,
@@ -48,13 +57,17 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 
 	var displayName string
 	var xp int
-	var hasPassword, profilePrivate, hideHabits bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin bool
 	var dob *time.Time
 	var createdAt time.Time
+	var area, district, state *string
+	var referralCode string
 	err := s.pool.QueryRow(r.Context(),
-		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at
+		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
+		        area, district, state, referral_code, is_admin
 		 FROM users WHERE id = $1`, userID).
-		Scan(&displayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt)
+		Scan(&displayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
+			&area, &district, &state, &referralCode, &isAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load profile")
 		return
@@ -69,6 +82,8 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		DateOfBirth: dateOfBirth, Age: age,
 		ProfilePrivate: profilePrivate, HideHabits: hideHabits,
 		CreatedAt: createdAt.Format(time.RFC3339),
+		Area: area, District: district, State: state,
+		ReferralCode: referralCode, IsAdmin: isAdmin,
 	})
 }
 
@@ -79,6 +94,11 @@ type updateMeRequest struct {
 	DateOfBirth    *string `json:"date_of_birth"`
 	ProfilePrivate *bool   `json:"profile_private"`
 	HideHabits     *bool   `json:"hide_habits"`
+
+	// Location fields
+	Area     *string `json:"area"`
+	District *string `json:"district"`
+	State    *string `json:"state"`
 }
 
 func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
@@ -110,17 +130,23 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var xp int
-	var hasPassword, profilePrivate, hideHabits bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin bool
 	var dob *time.Time
 	var createdAt time.Time
+	var area, district, state *string
+	var referralCode string
 	err := s.pool.QueryRow(r.Context(),
 		`UPDATE users SET display_name = $2, date_of_birth = COALESCE($3, date_of_birth),
 		   profile_private = COALESCE($4, profile_private), hide_habits = COALESCE($5, hide_habits),
+		   area = COALESCE($6, area), district = COALESCE($7, district), state = COALESCE($8, state),
 		   updated_at = now()
 		 WHERE id = $1
-		 RETURNING xp, has_password, date_of_birth, profile_private, hide_habits, created_at`,
-		userID, displayName, dobParam, req.ProfilePrivate, req.HideHabits).
-		Scan(&xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt)
+		 RETURNING xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
+		           area, district, state, referral_code, is_admin`,
+		userID, displayName, dobParam, req.ProfilePrivate, req.HideHabits,
+		req.Area, req.District, req.State).
+		Scan(&xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
+			&area, &district, &state, &referralCode, &isAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
@@ -135,6 +161,8 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		DateOfBirth: dateOfBirth, Age: age,
 		ProfilePrivate: profilePrivate, HideHabits: hideHabits,
 		CreatedAt: createdAt.Format(time.RFC3339),
+		Area: area, District: district, State: state,
+		ReferralCode: referralCode, IsAdmin: isAdmin,
 	})
 }
 

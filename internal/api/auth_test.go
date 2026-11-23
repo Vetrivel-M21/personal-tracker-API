@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +132,119 @@ func TestValidation(t *testing.T) {
 	tooYoungDOB := now.AddDate(-10, 0, 0)
 	if err := validateDateOfBirth(tooYoungDOB); err == nil {
 		t.Errorf("validateDateOfBirth should fail for age < 13")
+	}
+}
+
+func TestAccessTokenFromRequest(t *testing.T) {
+	// 1. Authorization: Bearer <token>
+	req1 := httptest.NewRequest("GET", "/api/me", nil)
+	req1.Header.Set("Authorization", "Bearer my-token-123")
+	token, ok := accessTokenFromRequest(req1)
+	if !ok || token != "my-token-123" {
+		t.Errorf("expected my-token-123, got %q (ok=%v)", token, ok)
+	}
+
+	// 2. Case insensitive "bearer <token>" with extra spaces
+	req2 := httptest.NewRequest("GET", "/api/me", nil)
+	req2.Header.Set("Authorization", "   bearer   my-token-456   ")
+	token, ok = accessTokenFromRequest(req2)
+	if !ok || token != "my-token-456" {
+		t.Errorf("expected my-token-456, got %q (ok=%v)", token, ok)
+	}
+
+	// 3. Fallback to access_token cookie
+	req3 := httptest.NewRequest("GET", "/api/me", nil)
+	req3.AddCookie(&http.Cookie{Name: "access_token", Value: "cookie-token-789"})
+	token, ok = accessTokenFromRequest(req3)
+	if !ok || token != "cookie-token-789" {
+		t.Errorf("expected cookie-token-789, got %q (ok=%v)", token, ok)
+	}
+
+	// 4. Prefer Bearer header over cookie when both present
+	req4 := httptest.NewRequest("GET", "/api/me", nil)
+	req4.Header.Set("Authorization", "Bearer header-token")
+	req4.AddCookie(&http.Cookie{Name: "access_token", Value: "cookie-token"})
+	token, ok = accessTokenFromRequest(req4)
+	if !ok || token != "header-token" {
+		t.Errorf("expected header-token to take precedence, got %q", token)
+	}
+}
+
+func TestMobileOriginBypass(t *testing.T) {
+	secret := "test-secret-at-least-32-bytes-long-key"
+	server := &Server{
+		cfg: &Config{
+			JWTSecret:      secret,
+			PublicHostname: "localhost",
+		},
+	}
+
+	validToken, err := generateAccessToken(secret, "user-123")
+	if err != nil {
+		t.Fatalf("failed to generate token: %v", err)
+	}
+
+	dummyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	originProtected := server.requireOrigin(dummyHandler)
+
+	// Case 1: Mobile request with valid Bearer token skips Origin check
+	req1 := httptest.NewRequest("POST", "/api/habits", nil)
+	req1.Header.Set("X-Client", "mobile")
+	req1.Header.Set("Authorization", "Bearer "+validToken)
+	rec1 := httptest.NewRecorder()
+	originProtected.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Errorf("expected mobile with valid Bearer to pass origin check, got %d", rec1.Code)
+	}
+
+	// Case 2: Mobile request with invalid Bearer token is rejected (403)
+	req2 := httptest.NewRequest("POST", "/api/habits", nil)
+	req2.Header.Set("X-Client", "mobile")
+	req2.Header.Set("Authorization", "Bearer invalid-or-expired-token")
+	rec2 := httptest.NewRecorder()
+	originProtected.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Errorf("expected mobile with invalid Bearer to get 403, got %d", rec2.Code)
+	}
+
+	// Case 3: Mobile request with cookie only (no Bearer token) is rejected (403) - no cookie bypass
+	req3 := httptest.NewRequest("POST", "/api/habits", nil)
+	req3.Header.Set("X-Client", "mobile")
+	req3.AddCookie(&http.Cookie{Name: "access_token", Value: validToken})
+	rec3 := httptest.NewRecorder()
+	originProtected.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusForbidden {
+		t.Errorf("expected mobile with cookie-only to get 403 (no cookie bypass), got %d", rec3.Code)
+	}
+
+	// Case 4: Web request with valid Origin header is allowed
+	req4 := httptest.NewRequest("POST", "/api/habits", nil)
+	req4.Header.Set("Origin", "http://localhost:5173")
+	rec4 := httptest.NewRecorder()
+	originProtected.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK {
+		t.Errorf("expected web request with valid origin to pass, got %d", rec4.Code)
+	}
+
+	// Case 5: Web request with bad Origin header is rejected (403)
+	req5 := httptest.NewRequest("POST", "/api/habits", nil)
+	req5.Header.Set("Origin", "http://evil-attacker.com")
+	rec5 := httptest.NewRecorder()
+	originProtected.ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusForbidden {
+		t.Errorf("expected web request with bad origin to get 403, got %d", rec5.Code)
+	}
+
+	// Case 6: Mobile unauthenticated auth request (/api/auth/login) without cookies is allowed
+	req6 := httptest.NewRequest("POST", "/api/auth/login", nil)
+	req6.Header.Set("X-Client", "mobile")
+	rec6 := httptest.NewRecorder()
+	originProtected.ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusOK {
+		t.Errorf("expected unauthenticated mobile auth request without cookies to pass, got %d", rec6.Code)
 	}
 }
 

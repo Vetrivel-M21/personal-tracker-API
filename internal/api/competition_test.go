@@ -1,0 +1,181 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestValidateAttemptInput(t *testing.T) {
+	// Valid pushup
+	if err := validateAttemptInput("pushup", 50, "manual"); err != nil {
+		t.Errorf("expected valid pushup attempt, got error: %v", err)
+	}
+
+	// Valid pullup with video
+	if err := validateAttemptInput("pullup", 20, "video"); err != nil {
+		t.Errorf("expected valid pullup attempt, got error: %v", err)
+	}
+
+	// Valid ai_count
+	if err := validateAttemptInput("pushup", 100, "ai_count"); err != nil {
+		t.Errorf("expected valid ai_count attempt, got error: %v", err)
+	}
+
+	// Invalid exercise
+	if err := validateAttemptInput("squat", 30, "manual"); err == nil {
+		t.Errorf("expected error for invalid exercise 'squat'")
+	}
+
+	// Negative reps
+	if err := validateAttemptInput("pushup", -1, "manual"); err == nil {
+		t.Errorf("expected error for negative reps")
+	}
+
+	// Exceeding max reps
+	if err := validateAttemptInput("pushup", 5001, "manual"); err == nil {
+		t.Errorf("expected error for reps > 5000")
+	}
+
+	// Invalid proof type
+	if err := validateAttemptInput("pushup", 30, "photo"); err == nil {
+		t.Errorf("expected error for invalid proof type 'photo'")
+	}
+}
+
+func TestParseLeaderboardParams(t *testing.T) {
+	// 1. Defaults
+	req1 := httptest.NewRequest("GET", "/api/competition/leaderboard", nil)
+	p1, err := parseLeaderboardParams(req1)
+	if err != nil {
+		t.Fatalf("unexpected error parsing default params: %v", err)
+	}
+	if p1.Exercise != "pushup" || p1.Scope != "all" || p1.Period != "all_time" {
+		t.Errorf("unexpected defaults: %+v", p1)
+	}
+	if p1.Limit != defaultLeaderboardLimit || p1.Offset != 0 {
+		t.Errorf("unexpected default pagination: limit=%d, offset=%d", p1.Limit, p1.Offset)
+	}
+
+	// 2. Custom valid parameters
+	req2 := httptest.NewRequest("GET", "/api/competition/leaderboard?exercise=pullup&scope=district&period=week&district=Chennai&limit=25&offset=50", nil)
+	p2, err := parseLeaderboardParams(req2)
+	if err != nil {
+		t.Fatalf("unexpected error parsing custom params: %v", err)
+	}
+	if p2.Exercise != "pullup" || p2.Scope != "district" || p2.Period != "week" {
+		t.Errorf("unexpected custom values: %+v", p2)
+	}
+	if p2.District == nil || *p2.District != "Chennai" {
+		t.Errorf("expected district 'Chennai', got %v", p2.District)
+	}
+	if p2.Limit != 25 || p2.Offset != 50 {
+		t.Errorf("expected limit=25, offset=50, got limit=%d, offset=%d", p2.Limit, p2.Offset)
+	}
+	if p2.Since == nil {
+		t.Errorf("expected weekly since timestamp to be populated")
+	}
+
+	// 3. Invalid exercise
+	req3 := httptest.NewRequest("GET", "/api/competition/leaderboard?exercise=running", nil)
+	if _, err := parseLeaderboardParams(req3); err == nil {
+		t.Errorf("expected error for invalid exercise 'running'")
+	}
+
+	// 4. Invalid scope
+	req4 := httptest.NewRequest("GET", "/api/competition/leaderboard?scope=country", nil)
+	if _, err := parseLeaderboardParams(req4); err == nil {
+		t.Errorf("expected error for invalid scope 'country'")
+	}
+
+	// 5. Invalid period
+	req5 := httptest.NewRequest("GET", "/api/competition/leaderboard?period=year", nil)
+	if _, err := parseLeaderboardParams(req5); err == nil {
+		t.Errorf("expected error for invalid period 'year'")
+	}
+}
+
+func TestReferralCodeGenerator(t *testing.T) {
+	code1 := generateReferralCode()
+	code2 := generateReferralCode()
+
+	if len(code1) != 8 {
+		t.Errorf("expected referral code length 8, got %d (%s)", len(code1), code1)
+	}
+	if len(code2) != 8 {
+		t.Errorf("expected referral code length 8, got %d (%s)", len(code2), code2)
+	}
+	if code1 == code2 {
+		t.Errorf("consecutive referral codes should be different: %s == %s", code1, code2)
+	}
+}
+
+func TestAttemptSubmissionRateLimit(t *testing.T) {
+	cfg := &Config{
+		RateLimitEnabled:        true,
+		RateLimitWritePerMinute: 60,
+	}
+	limiter := NewRateLimiter(cfg)
+
+	userID := "user-athlete-1"
+	// Test user hitting submission limit (max 15/hour)
+	for i := 0; i < maxAttemptsPerHour; i++ {
+		allowed, _ := limiter.Allow("attempt:user:"+userID, maxAttemptsPerHour, time.Hour)
+		if !allowed {
+			t.Fatalf("attempt %d should be allowed", i+1)
+		}
+	}
+
+	// 16th attempt must be rejected
+	allowed, retryAfter := limiter.Allow("attempt:user:"+userID, maxAttemptsPerHour, time.Hour)
+	if allowed {
+		t.Fatalf("16th attempt should be blocked by rate limiter")
+	}
+	if retryAfter <= 0 {
+		t.Errorf("expected positive retryAfter duration")
+	}
+
+	// Another user should still be allowed
+	otherAllowed, _ := limiter.Allow("attempt:user:user-athlete-2", maxAttemptsPerHour, time.Hour)
+	if !otherAllowed {
+		t.Fatalf("different user should be allowed")
+	}
+}
+
+func TestAdminReviewAuthorization(t *testing.T) {
+	server := &Server{
+		cfg: &Config{
+			JWTSecret:      "test-secret-at-least-32-chars-long",
+			PublicHostname: "localhost",
+		},
+	}
+
+	// Request to admin endpoints without admin privileges (or nil pool) must fail safely with 403
+	req := httptest.NewRequest("GET", "/api/admin/attempts/pending", nil)
+	rec := httptest.NewRecorder()
+
+	server.handleAdminListPendingAttempts(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for non-admin, got %d", rec.Code)
+	}
+
+	var errResp map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &errResp)
+	if errResp["error"] != "admin access required" {
+		t.Errorf("expected 'admin access required', got %q", errResp["error"])
+	}
+
+	// PATCH admin review also rejects non-admin
+	patchReq := httptest.NewRequest("PATCH", "/api/admin/attempts/some-id", bytes.NewReader([]byte(`{"status":"verified"}`)))
+	patchReq.SetPathValue("id", "some-id")
+	patchRec := httptest.NewRecorder()
+
+	server.handleAdminReviewAttempt(patchRec, patchReq)
+	if patchRec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for non-admin review, got %d", patchRec.Code)
+	}
+}
+

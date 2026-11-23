@@ -122,6 +122,18 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/workouts/exercise-names", s.handleListExerciseNames)
 	mux.HandleFunc("GET /api/workouts/exercise-history/{name}", s.handleGetExerciseHistory)
 
+	// Challenge competition & local leaderboard
+	mux.HandleFunc("POST /api/competition/attempts", s.handleSubmitAttempt)
+	mux.HandleFunc("GET /api/competition/attempts/mine", s.handleListMyAttempts)
+	mux.HandleFunc("GET /api/competition/leaderboard", s.handleGetChallengeLeaderboard)
+
+	// Admin verification of attempts
+	mux.HandleFunc("GET /api/admin/attempts/pending", s.handleAdminListPendingAttempts)
+	mux.HandleFunc("PATCH /api/admin/attempts/{id}", s.handleAdminReviewAttempt)
+
+	// Referrals & invite stats
+	mux.HandleFunc("GET /api/referrals/stats", s.handleGetReferralStats)
+
 	var handler http.Handler = mux
 	handler = s.rateLimitMiddleware(handler)
 	handler = s.withAuthExceptPublic(handler)
