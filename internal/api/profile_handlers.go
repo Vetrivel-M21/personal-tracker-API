@@ -109,11 +109,15 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := validateDisplayName(req.DisplayName); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	var displayName *string
+	if strings.TrimSpace(req.DisplayName) != "" {
+		if err := validateDisplayName(req.DisplayName); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		trimmed := strings.TrimSpace(req.DisplayName)
+		displayName = &trimmed
 	}
-	displayName := strings.TrimSpace(req.DisplayName)
 
 	var dobParam *time.Time
 	if req.DateOfBirth != nil {
@@ -135,8 +139,9 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	var createdAt time.Time
 	var area, district, state *string
 	var referralCode string
+	var currentDisplayName string
 	_, err := s.pool.Exec(r.Context(),
-		`UPDATE users SET display_name = $2, date_of_birth = COALESCE($3, date_of_birth),
+		`UPDATE users SET display_name = COALESCE($2, display_name), date_of_birth = COALESCE($3, date_of_birth),
 		   profile_private = COALESCE($4, profile_private), hide_habits = COALESCE($5, hide_habits),
 		   area = COALESCE($6, area), district = COALESCE($7, district), state = COALESCE($8, state),
 		   updated_at = now()
@@ -149,9 +154,9 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err = s.pool.QueryRow(r.Context(),
-		`SELECT xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
+		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
 		        area, district, state, referral_code, is_admin FROM users WHERE id = $1`, userID).
-		Scan(&xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
+		Scan(&currentDisplayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
 			&area, &district, &state, &referralCode, &isAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
@@ -161,7 +166,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
 	writeJSON(w, http.StatusOK, meResponse{
-		ID: userID, DisplayName: displayName, XP: xp,
+		ID: userID, DisplayName: currentDisplayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
 		HasPassword: hasPassword,
 		DateOfBirth: dateOfBirth, Age: age,

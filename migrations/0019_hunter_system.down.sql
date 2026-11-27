@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS user_titles;
+DROP TABLE IF EXISTS quest_items;
+DROP TABLE IF EXISTS quests;
+DROP TABLE IF EXISTS user_stats;
+DROP TABLE IF EXISTS xp_events;

@@ -27,6 +27,9 @@ type Config struct {
 	SMTPPassword string
 	SMTPFrom     string
 
+	// Dev convenience: auto-verify new accounts without SMTP (restricted to local dev)
+	DevAutoVerify bool
+
 	// Rate limiting
 	RateLimitEnabled              bool
 	RateLimitLoginPerMinute       int
@@ -89,6 +92,18 @@ func LoadConfig() (*Config, error) {
 	}
 	if cfg.Port == "" {
 		cfg.Port = "8080"
+	}
+
+	cfg.DevAutoVerify = parseEnvBool("DEV_AUTO_VERIFY", false)
+	if cfg.DevAutoVerify {
+		h := strings.ToLower(strings.TrimSpace(cfg.PublicHostname))
+		if colon := strings.Index(h, ":"); colon != -1 {
+			h = h[:colon]
+		}
+		isLocal := h == "localhost" || h == "127.0.0.1" || strings.HasPrefix(h, "10.") || strings.HasPrefix(h, "192.168.")
+		if !isLocal {
+			return nil, fmt.Errorf("DEV_AUTO_VERIFY=true is only allowed on local/private hostnames (localhost, 127.0.0.1, 10.x, 192.168.x), got %q", cfg.PublicHostname)
+		}
 	}
 
 	return cfg, nil

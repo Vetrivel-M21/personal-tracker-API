@@ -3,6 +3,7 @@ ALTER TABLE users ADD COLUMN district varchar(100) NULL;
 ALTER TABLE users ADD COLUMN state varchar(100) NULL;
 ALTER TABLE users ADD COLUMN referral_code varchar(16) NULL;
 ALTER TABLE users ADD COLUMN invited_by varchar(36) NULL;
+ALTER TABLE users ADD COLUMN referred_by varchar(36) NULL;
 ALTER TABLE users ADD COLUMN is_admin boolean NOT NULL DEFAULT false;
 
 ALTER TABLE users ADD UNIQUE KEY users_referral_code_idx (referral_code);

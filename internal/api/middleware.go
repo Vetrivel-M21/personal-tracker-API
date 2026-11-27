@@ -75,53 +75,19 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 // requireOrigin rejects state-changing /api/* requests (POST/PUT/PATCH/DELETE)
 // whose Origin header doesn't match PUBLIC_HOSTNAME.
 //
-// Mobile clients (X-Client: mobile) skip this check ONLY when carrying a valid
-// Bearer token (no cookie-based bypass, which prevents CSRF attacks where a malicious
-// web page tries to spoof X-Client: mobile to use ambient browser cookies).
-// Unauthenticated mobile auth requests (/api/auth/*) also skip Origin check ONLY
-// if no ambient auth cookies are attached.
+// Origin check is enforced ONLY when the request carries a Cookie header (browser sessions).
+// Bearer-only clients (e.g. mobile apps, CLI, API clients) skip it.
 func (s *Server) requireOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isStateChangingMethod(r.Method) && strings.HasPrefix(r.URL.Path, "/api/") {
-			if isMobileClient(r) {
-				// 1. Authenticated mobile request with valid Bearer token
-				if auth := r.Header.Get("Authorization"); auth != "" {
-					trimmed := strings.TrimSpace(auth)
-					if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "bearer ") {
-						token := strings.TrimSpace(trimmed[7:])
-						if _, err := parseAccessToken(s.cfg.JWTSecret, token); err == nil {
-							// Valid Bearer token: browser cannot forge cross-origin with custom header
-							// without preflight. Safe to skip Origin check.
-							next.ServeHTTP(w, r)
-							return
-						}
-					}
+			// Enforce Origin check ONLY when the request carries a Cookie header (browser sessions).
+			// Bearer-only clients skip it.
+			if r.Header.Get("Cookie") != "" {
+				origin := r.Header.Get("Origin")
+				if origin == "" || !originMatchesHost(origin, s.cfg.PublicHostname) {
+					writeError(w, http.StatusForbidden, "origin not allowed")
+					return
 				}
-
-				// 2. Unauthenticated mobile auth endpoints (login, signup, etc.) and telemetry events
-				// Safe to skip Origin check ONLY if no auth cookies are present.
-				if strings.HasPrefix(r.URL.Path, "/api/auth/") || r.URL.Path == "/api/events" {
-					hasCookie := false
-					if c, err := r.Cookie("access_token"); err == nil && c.Value != "" {
-						hasCookie = true
-					}
-					if c, err := r.Cookie("refresh_token"); err == nil && c.Value != "" {
-						hasCookie = true
-					}
-					if !hasCookie {
-						next.ServeHTTP(w, r)
-						return
-					}
-				}
-
-				// If X-Client: mobile is sent with cookies only or invalid Bearer token,
-				// do NOT bypass Origin check.
-			}
-
-			origin := r.Header.Get("Origin")
-			if origin == "" || !originMatchesHost(origin, s.cfg.PublicHostname) {
-				writeError(w, http.StatusForbidden, "origin not allowed")
-				return
 			}
 		}
 

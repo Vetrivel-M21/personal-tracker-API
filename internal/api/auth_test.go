@@ -190,7 +190,7 @@ func TestMobileOriginBypass(t *testing.T) {
 	})
 	originProtected := server.requireOrigin(dummyHandler)
 
-	// Case 1: Mobile request with valid Bearer token skips Origin check
+	// Case 1: Mobile request with Bearer token skips Origin check
 	req1 := httptest.NewRequest("POST", "/api/habits", nil)
 	req1.Header.Set("X-Client", "mobile")
 	req1.Header.Set("Authorization", "Bearer "+validToken)
@@ -200,28 +200,29 @@ func TestMobileOriginBypass(t *testing.T) {
 		t.Errorf("expected mobile with valid Bearer to pass origin check, got %d", rec1.Code)
 	}
 
-	// Case 2: Mobile request with invalid Bearer token is rejected (403)
+	// Case 2: Bearer-only request without cookie skips Origin check (authentication is handled by requireAuth)
 	req2 := httptest.NewRequest("POST", "/api/habits", nil)
 	req2.Header.Set("X-Client", "mobile")
-	req2.Header.Set("Authorization", "Bearer invalid-or-expired-token")
+	req2.Header.Set("Authorization", "Bearer some-token")
 	rec2 := httptest.NewRecorder()
 	originProtected.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusForbidden {
-		t.Errorf("expected mobile with invalid Bearer to get 403, got %d", rec2.Code)
+	if rec2.Code != http.StatusOK {
+		t.Errorf("expected bearer without cookie to pass origin check, got %d", rec2.Code)
 	}
 
-	// Case 3: Mobile request with cookie only (no Bearer token) is rejected (403) - no cookie bypass
+	// Case 3: Mobile request with cookie and missing/bad origin is rejected (403)
 	req3 := httptest.NewRequest("POST", "/api/habits", nil)
 	req3.Header.Set("X-Client", "mobile")
 	req3.AddCookie(&http.Cookie{Name: "access_token", Value: validToken})
 	rec3 := httptest.NewRecorder()
 	originProtected.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusForbidden {
-		t.Errorf("expected mobile with cookie-only to get 403 (no cookie bypass), got %d", rec3.Code)
+		t.Errorf("expected request with cookie and missing origin to get 403, got %d", rec3.Code)
 	}
 
-	// Case 4: Web request with valid Origin header is allowed
+	// Case 4: Web request with cookie and valid Origin header is allowed
 	req4 := httptest.NewRequest("POST", "/api/habits", nil)
+	req4.AddCookie(&http.Cookie{Name: "access_token", Value: validToken})
 	req4.Header.Set("Origin", "http://localhost:5173")
 	rec4 := httptest.NewRecorder()
 	originProtected.ServeHTTP(rec4, req4)
@@ -229,8 +230,9 @@ func TestMobileOriginBypass(t *testing.T) {
 		t.Errorf("expected web request with valid origin to pass, got %d", rec4.Code)
 	}
 
-	// Case 5: Web request with bad Origin header is rejected (403)
+	// Case 5: Web request with cookie and bad Origin header is rejected (403)
 	req5 := httptest.NewRequest("POST", "/api/habits", nil)
+	req5.AddCookie(&http.Cookie{Name: "access_token", Value: validToken})
 	req5.Header.Set("Origin", "http://evil-attacker.com")
 	rec5 := httptest.NewRecorder()
 	originProtected.ServeHTTP(rec5, req5)

@@ -108,7 +108,7 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if s.cfg.SMTPHost == "" || s.cfg.SMTPFrom == "" {
+	if !s.cfg.DevAutoVerify && (s.cfg.SMTPHost == "" || s.cfg.SMTPFrom == "") {
 		writeError(w, http.StatusInternalServerError, "email verification is not configured on this server")
 		return
 	}
@@ -131,22 +131,25 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 
 	var invitedBy *string
 	if refCode := strings.TrimSpace(req.ReferralCode); refCode != "" {
-		var referrerID string
-		if err := s.pool.QueryRow(r.Context(),
-			`SELECT id FROM users WHERE lower(referral_code) = lower($1)`, refCode).Scan(&referrerID); err == nil {
-			invitedBy = &referrerID
+		if len(refCode) >= 4 && len(refCode) <= 16 && isAlphanumericReferralCode(refCode) {
+			var referrerID string
+			if err := s.pool.QueryRow(r.Context(),
+				`SELECT id FROM users WHERE lower(referral_code) = lower($1)`, refCode).Scan(&referrerID); err == nil {
+				invitedBy = &referrerID
+			}
 		}
 	}
 	referralCode := generateReferralCode()
 
+	emailVerified := s.cfg.DevAutoVerify
 	userID := uuid.New().String()
 	err = withTx(r.Context(), s.pool, func(tx *Tx) error {
 		if _, insertErr := tx.Exec(r.Context(),
 			`INSERT INTO users (id, username, password_hash, display_name, email, date_of_birth, email_verified,
 			   email_verification_code_hash, email_verification_expires_at, email_verification_last_sent_at,
-			   referral_code, invited_by)
-			 VALUES ($1,$2,$3,$4,$5,$6,false,$7,$8,now(),$9,$10)`,
-			userID, req.Username, hash, displayName, email, dob, codeHash, expiresAt, referralCode, invitedBy); insertErr != nil {
+			   referral_code, invited_by, referred_by)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10,$11,$12)`,
+			userID, req.Username, hash, displayName, email, dob, emailVerified, codeHash, expiresAt, referralCode, invitedBy, invitedBy); insertErr != nil {
 			return insertErr
 		}
 
@@ -157,6 +160,7 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "username or email is already taken")
 			return
 		}
+		log.Printf("signup: failed to create account: %v", err)
 		writeError(w, http.StatusInternalServerError, "failed to create account")
 		return
 	}
@@ -179,15 +183,17 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if sendErr := sendVerificationEmail(s.cfg, email, code); sendErr != nil {
-		// The account exists and the code is stored either way - "Resend
-		// Code" on the frontend is the recovery path for a transient send
-		// failure, so this doesn't need to fail the whole request.
-		log.Printf("signup: failed to send verification email to user %s: %v", userID, sendErr)
+	if !s.cfg.DevAutoVerify {
+		if sendErr := sendVerificationEmail(s.cfg, email, code); sendErr != nil {
+			// The account exists and the code is stored either way - "Resend
+			// Code" on the frontend is the recovery path for a transient send
+			// failure, so this doesn't need to fail the whole request.
+			log.Printf("signup: failed to send verification email to user %s: %v", userID, sendErr)
+		}
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"pending_verification": true,
+		"pending_verification": !s.cfg.DevAutoVerify,
 		"username":             req.Username,
 		"email_hint":           maskEmail(email),
 	})
@@ -729,4 +735,13 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
+}
+
+func isAlphanumericReferralCode(s string) bool {
+	for _, ch := range s {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+			return false
+		}
+	}
+	return true
 }

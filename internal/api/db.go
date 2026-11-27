@@ -48,19 +48,48 @@ func adaptQuery(query string) string {
 	return adapted
 }
 
+// adaptQueryArgs translates positional parameters ($1, $2, etc.) to MySQL '?' syntax
+// and reorders args to match the positional order in which they appear in query.
+func adaptQueryArgs(query string, args []any) (string, []any) {
+	if len(args) == 0 || !strings.Contains(query, "$") {
+		return adaptQuery(query), args
+	}
+
+	matches := placeholderRegex.FindAllString(query, -1)
+	if len(matches) == 0 {
+		return adaptQuery(query), args
+	}
+
+	newArgs := make([]any, 0, len(matches))
+	for _, m := range matches {
+		var idx int
+		fmt.Sscanf(m, "$%d", &idx)
+		if idx > 0 && idx <= len(args) {
+			newArgs = append(newArgs, args[idx-1])
+		} else {
+			return adaptQuery(query), args
+		}
+	}
+
+	return adaptQuery(query), newArgs
+}
+
 // Exec executes a query with adapted MySQL placeholders.
 func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return db.DB.ExecContext(ctx, adaptQuery(query), args...)
+	adaptedQuery, adaptedArgs := adaptQueryArgs(query, args)
+	return db.DB.ExecContext(ctx, adaptedQuery, adaptedArgs...)
 }
 
 // Query runs a query returning multiple rows with adapted MySQL placeholders.
 func (db *DB) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return db.DB.QueryContext(ctx, adaptQuery(query), args...)
+	adaptedQuery, adaptedArgs := adaptQueryArgs(query, args)
+	return db.DB.QueryContext(ctx, adaptedQuery, adaptedArgs...)
 }
 
 // QueryRow runs a query returning a single row with adapted MySQL placeholders.
 func (db *DB) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	return db.DB.QueryRowContext(ctx, adaptQuery(query), args...)
+	adaptedQuery, adaptedArgs := adaptQueryArgs(query, args)
+	return db.DB.QueryRowContext(ctx, adaptedQuery, adaptedArgs...)
 }
 
 // BeginTx begins a transaction wrapped in Tx.
@@ -74,17 +103,20 @@ func (db *DB) BeginTx(ctx context.Context) (*Tx, error) {
 
 // Exec on Tx
 func (tx *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return tx.Tx.ExecContext(ctx, adaptQuery(query), args...)
+	adaptedQuery, adaptedArgs := adaptQueryArgs(query, args)
+	return tx.Tx.ExecContext(ctx, adaptedQuery, adaptedArgs...)
 }
 
 // Query on Tx
 func (tx *Tx) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return tx.Tx.QueryContext(ctx, adaptQuery(query), args...)
+	adaptedQuery, adaptedArgs := adaptQueryArgs(query, args)
+	return tx.Tx.QueryContext(ctx, adaptedQuery, adaptedArgs...)
 }
 
 // QueryRow on Tx
 func (tx *Tx) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	return tx.Tx.QueryRowContext(ctx, adaptQuery(query), args...)
+	adaptedQuery, adaptedArgs := adaptQueryArgs(query, args)
+	return tx.Tx.QueryRowContext(ctx, adaptedQuery, adaptedArgs...)
 }
 
 // Rollback on Tx

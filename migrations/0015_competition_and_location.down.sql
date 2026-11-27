@@ -7,4 +7,5 @@ ALTER TABLE users DROP COLUMN district;
 ALTER TABLE users DROP COLUMN state;
 ALTER TABLE users DROP COLUMN referral_code;
 ALTER TABLE users DROP COLUMN invited_by;
+ALTER TABLE users DROP COLUMN referred_by;
 ALTER TABLE users DROP COLUMN is_admin;

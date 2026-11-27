@@ -127,11 +127,21 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("POST /api/workouts/sessions", s.handleLogWorkoutSession)
 	mux.HandleFunc("GET /api/workouts/sessions", s.handleListWorkoutSessions)
+	mux.HandleFunc("POST /api/workout-sessions", s.handleLogWorkoutSession)
+	mux.HandleFunc("GET /api/workout-sessions", s.handleListWorkoutSessions)
 	mux.HandleFunc("GET /api/workouts/sessions/{id}", s.handleGetWorkoutSession)
 	mux.HandleFunc("PUT /api/workouts/sessions/{id}", s.handleUpdateWorkoutSession)
 	mux.HandleFunc("DELETE /api/workouts/sessions/{id}", s.handleDeleteWorkoutSession)
 	mux.HandleFunc("GET /api/workouts/exercise-names", s.handleListExerciseNames)
 	mux.HandleFunc("GET /api/workouts/exercise-history/{name}", s.handleGetExerciseHistory)
+	mux.HandleFunc("GET /api/exercises", s.handleListExercises)
+
+	// Hunter System & Level-up quests
+	mux.HandleFunc("GET /api/quests/today", s.handleGetTodayQuest)
+	mux.HandleFunc("POST /api/quests/{id}/start", s.handleStartQuest)
+	mux.HandleFunc("PUT /api/quests/{id}/progress", s.handleUpdateQuestProgress)
+	mux.HandleFunc("POST /api/quests/{id}/complete", s.handleCompleteQuest)
+	mux.HandleFunc("GET /api/me/system", s.handleGetHunterSystemProfile)
 
 	// Challenge competition & local leaderboard
 	mux.HandleFunc("POST /api/competition/attempts", s.handleSubmitAttempt)

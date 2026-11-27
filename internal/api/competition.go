@@ -501,12 +501,12 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	        state,
 	        best_reps,
 	        latest_attempt_at,
-	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS 'rank',
+	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS competitor_rank,
 	        COUNT(*) OVER() AS total_count
 	    FROM user_best
 	)
 	SELECT
-	    'rank',
+	    competitor_rank,
 	    user_id,
 	    display_name,
 	    username,
@@ -516,7 +516,7 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	    best_reps,
 	    total_count
 	FROM ranked
-	ORDER BY 'rank' ASC, latest_attempt_at ASC
+	ORDER BY competitor_rank ASC, latest_attempt_at ASC
 	LIMIT ? OFFSET ?`
 
 	rows, err := pool.Query(ctx, query,
@@ -584,10 +584,10 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 	        district,
 	        state,
 	        best_reps,
-	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS 'rank'
+	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS competitor_rank
 	    FROM user_best
 	)
-	SELECT 'rank', user_id, display_name, username, area, district, state, best_reps
+	SELECT competitor_rank, user_id, display_name, username, area, district, state, best_reps
 	FROM ranked
 	WHERE user_id = ?`
 
@@ -618,7 +618,7 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 
 	state, district, area := resolveLocationScope(r.Context(), s.pool, userID, params)
 
-	var callerUUID any = nil
+	var callerUUID any = ""
 	if userID != "" {
 		callerUUID = userID
 	}
@@ -658,7 +658,7 @@ func (s *Server) handleGetReferralStats(w http.ResponseWriter, r *http.Request) 
 	}
 
 	query := `WITH ref_users AS (
-	    SELECT id, email_verified FROM users WHERE invited_by = ?
+	    SELECT id, email_verified FROM users WHERE invited_by = ? OR referred_by = ?
 	),
 	active_comps AS (
 	    SELECT DISTINCT m.user_id
@@ -667,7 +667,7 @@ func (s *Server) handleGetReferralStats(w http.ResponseWriter, r *http.Request) 
 	    WHERE m.status = 'verified'
 	)
 	SELECT
-	    u.referral_code,
+	    COALESCE(u.referral_code, ''),
 	    (SELECT COUNT(*) FROM ref_users) AS invite_count,
 	    (SELECT COUNT(CASE WHEN email_verified = true OR email_verified = 1 THEN 1 END) FROM ref_users) AS verified_invites_count,
 	    (SELECT COUNT(*) FROM active_comps) AS active_competitors_count
@@ -675,7 +675,7 @@ func (s *Server) handleGetReferralStats(w http.ResponseWriter, r *http.Request) 
 	WHERE u.id = ?`
 
 	var resp ReferralStatsResponse
-	err := s.pool.QueryRow(r.Context(), query, userID, userID).
+	err := s.pool.QueryRow(r.Context(), query, userID, userID, userID).
 		Scan(&resp.ReferralCode, &resp.InviteCount, &resp.VerifiedInvitesCount, &resp.ActiveCompetitorsCount)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load referral info")
