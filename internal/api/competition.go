@@ -60,6 +60,9 @@ type LeaderboardEntry struct {
 	Area        *string `json:"area"`
 	District    *string `json:"district"`
 	State       *string `json:"state"`
+	CountryCode *string `json:"country_code,omitempty"`
+	Region      *string `json:"region,omitempty"`
+	City        *string `json:"city,omitempty"`
 	BestReps    int     `json:"best_reps"`
 }
 
@@ -69,6 +72,8 @@ type LeaderboardResponse struct {
 	Scope    string             `json:"scope"`
 	Period   string             `json:"period"`
 	Total    int                `json:"total"`
+	Page     int                `json:"page"`
+	PageSize int                `json:"page_size"`
 	Limit    int                `json:"limit"`
 	Offset   int                `json:"offset"`
 	Entries  []LeaderboardEntry `json:"entries"`
@@ -76,15 +81,21 @@ type LeaderboardResponse struct {
 }
 
 type leaderboardParams struct {
-	Exercise string
-	Scope    string
-	Period   string
-	Area     *string
-	District *string
-	State    *string
-	Since    *time.Time
-	Limit    int
-	Offset   int
+	Exercise    string
+	Scope       string
+	Period      string
+	Area        *string
+	District    *string
+	State       *string
+	CountryCode *string
+	Region      *string
+	City        *string
+	CityKey     *string
+	Since       *time.Time
+	Page        int
+	PageSize    int
+	Limit       int
+	Offset      int
 }
 
 // ReferralStatsResponse represents the invite summary for the caller.
@@ -363,9 +374,25 @@ func (s *Server) handleAdminReviewAttempt(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, a)
 }
 
+// weekStartUTC returns Monday 00:00:00 UTC of the week containing t.
+func weekStartUTC(t time.Time) time.Time {
+	utc := t.UTC()
+	weekday := int(utc.Weekday())
+	if weekday == 0 {
+		weekday = 7
+	}
+	monday := utc.AddDate(0, 0, -(weekday - 1))
+	return time.Date(monday.Year(), monday.Month(), monday.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func isGlobalLeaderboardScope(scope string) bool {
+	return scope == "global" || scope == "all"
+}
+
 // parseLeaderboardParams extracts and validates all query parameters for the leaderboard.
 func parseLeaderboardParams(r *http.Request) (leaderboardParams, error) {
-	exercise := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("exercise")))
+	q := r.URL.Query()
+	exercise := strings.ToLower(strings.TrimSpace(q.Get("exercise")))
 	if exercise == "" {
 		exercise = "pushup"
 	}
@@ -373,15 +400,17 @@ func parseLeaderboardParams(r *http.Request) (leaderboardParams, error) {
 		return leaderboardParams{}, errors.New("exercise must be 'pushup' or 'pullup'")
 	}
 
-	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
 	if scope == "" {
-		scope = "all"
+		scope = "global"
 	}
-	if scope != "area" && scope != "district" && scope != "state" && scope != "all" {
-		return leaderboardParams{}, errors.New("scope must be 'area', 'district', 'state', or 'all'")
+	switch scope {
+	case "global", "all", "country", "region", "city", "area", "district", "state":
+	default:
+		return leaderboardParams{}, errors.New("scope must be 'global', 'country', 'region', 'city', 'area', 'district', 'state', or 'all'")
 	}
 
-	period := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("period")))
+	period := strings.ToLower(strings.TrimSpace(q.Get("period")))
 	if period == "" {
 		period = "all_time"
 	}
@@ -391,19 +420,13 @@ func parseLeaderboardParams(r *http.Request) (leaderboardParams, error) {
 
 	var sinceParam *time.Time
 	if period == "week" {
-		now := time.Now().UTC()
-		weekday := int(now.Weekday())
-		if weekday == 0 {
-			weekday = 7
-		}
-		monday := now.AddDate(0, 0, -(weekday - 1))
-		startOfWeek := time.Date(monday.Year(), monday.Month(), monday.Day(), 0, 0, 0, 0, time.UTC)
+		startOfWeek := weekStartUTC(time.Now().UTC())
 		sinceParam = &startOfWeek
 	}
 
-	area := strings.TrimSpace(r.URL.Query().Get("area"))
-	district := strings.TrimSpace(r.URL.Query().Get("district"))
-	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	area := strings.TrimSpace(q.Get("area"))
+	district := strings.TrimSpace(q.Get("district"))
+	state := strings.TrimSpace(q.Get("state"))
 
 	var areaPtr, districtPtr, statePtr *string
 	if area != "" {
@@ -416,29 +439,95 @@ func parseLeaderboardParams(r *http.Request) (leaderboardParams, error) {
 		statePtr = &state
 	}
 
+	var countryCodePtr, regionPtr, cityPtr *string
+	if rawCC := q.Get("country_code"); strings.TrimSpace(rawCC) != "" {
+		cc, err := validateCountryCode(rawCC)
+		if err != nil {
+			return leaderboardParams{}, err
+		}
+		countryCodePtr = &cc
+	}
+	if rawReg := q.Get("region"); strings.TrimSpace(rawReg) != "" {
+		reg, err := validateLocationPart(rawReg, "region")
+		if err != nil {
+			return leaderboardParams{}, err
+		}
+		regionPtr = &reg
+	}
+	if rawCity := q.Get("city"); strings.TrimSpace(rawCity) != "" {
+		ct, err := validateLocationPart(rawCity, "city")
+		if err != nil {
+			return leaderboardParams{}, err
+		}
+		cityPtr = &ct
+	}
+
+	// Pagination: prefer page/page_size when present, otherwise support limit/offset.
+	var limit, offset, page, pageSize int
+	if q.Get("page") != "" || q.Get("page_size") != "" {
+		page = parseIntOrDefault(q.Get("page"), 1, 1, 10000)
+		pageSize = parseIntOrDefault(q.Get("page_size"), defaultLeaderboardLimit, 1, maxLeaderboardLimit)
+		limit = pageSize
+		offset = (page - 1) * pageSize
+	} else {
+		limit = parseIntOrDefault(q.Get("limit"), defaultLeaderboardLimit, 1, maxLeaderboardLimit)
+		offset = parseIntOrDefault(q.Get("offset"), 0, 0, 100000)
+		pageSize = limit
+		page = (offset / limit) + 1
+	}
+
 	return leaderboardParams{
-		Exercise: exercise,
-		Scope:    scope,
-		Period:   period,
-		Area:     areaPtr,
-		District: districtPtr,
-		State:    statePtr,
-		Since:    sinceParam,
-		Limit:    parseIntOrDefault(r.URL.Query().Get("limit"), defaultLeaderboardLimit, 1, maxLeaderboardLimit),
-		Offset:   parseIntOrDefault(r.URL.Query().Get("offset"), 0, 0, 100000),
+		Exercise:    exercise,
+		Scope:       scope,
+		Period:      period,
+		Area:        areaPtr,
+		District:    districtPtr,
+		State:       statePtr,
+		CountryCode: countryCodePtr,
+		Region:      regionPtr,
+		City:        cityPtr,
+		CityKey:     computeCityKey(countryCodePtr, regionPtr, cityPtr),
+		Since:       sinceParam,
+		Page:        page,
+		PageSize:    pageSize,
+		Limit:       limit,
+		Offset:      offset,
 	}, nil
 }
 
+type resolvedLeaderboardScope struct {
+	State       *string
+	District    *string
+	Area        *string
+	CountryCode *string
+	Region      *string
+	CityKey     *string
+}
+
 // resolveLocationScope extracts filtering criteria based on user territory fallback.
-func resolveLocationScope(ctx context.Context, pool *DB, userID string, params leaderboardParams) (state, district, area *string) {
+func resolveLocationScope(ctx context.Context, pool *DB, userID string, params leaderboardParams) resolvedLeaderboardScope {
+	if isGlobalLeaderboardScope(params.Scope) {
+		return resolvedLeaderboardScope{}
+	}
+
 	userArea := params.Area
 	userDistrict := params.District
 	userState := params.State
+	userCC := params.CountryCode
+	userRegion := params.Region
+	userCity := params.City
+	userCityKey := params.CityKey
 
-	if params.Scope != "all" && (userArea == nil || userDistrict == nil || userState == nil) && userID != "" && pool != nil {
-		var dbArea, dbDistrict, dbState *string
-		_ = pool.QueryRow(ctx, `SELECT area, district, state FROM users WHERE id = ?`, userID).
-			Scan(&dbArea, &dbDistrict, &dbState)
+	needsLegacy := (params.Scope == "area" || params.Scope == "district" || params.Scope == "state") &&
+		(userArea == nil || userDistrict == nil || userState == nil)
+	needsGlobalLoc := (params.Scope == "country" || params.Scope == "region" || params.Scope == "city") &&
+		(userCC == nil || userRegion == nil || userCityKey == nil)
+
+	if (needsLegacy || needsGlobalLoc) && userID != "" && pool != nil {
+		var dbArea, dbDistrict, dbState, dbCC, dbRegion, dbCity, dbCityKey *string
+		_ = pool.QueryRow(ctx,
+			`SELECT area, district, state, country_code, region, city, city_key FROM users WHERE id = ?`, userID).
+			Scan(&dbArea, &dbDistrict, &dbState, &dbCC, &dbRegion, &dbCity, &dbCityKey)
 		if userArea == nil {
 			userArea = dbArea
 		}
@@ -448,36 +537,64 @@ func resolveLocationScope(ctx context.Context, pool *DB, userID string, params l
 		if userState == nil {
 			userState = dbState
 		}
+		if userCC == nil {
+			userCC = dbCC
+		}
+		if userRegion == nil {
+			userRegion = dbRegion
+		}
+		if userCity == nil {
+			userCity = dbCity
+		}
+		if userCityKey == nil {
+			userCityKey = computeCityKey(userCC, userRegion, userCity)
+			if userCityKey == nil {
+				userCityKey = dbCityKey
+			}
+		}
+	} else if userCityKey == nil && userCity != nil {
+		userCityKey = computeCityKey(userCC, userRegion, userCity)
 	}
 
 	switch params.Scope {
 	case "area":
-		return userState, userDistrict, userArea
+		return resolvedLeaderboardScope{State: userState, District: userDistrict, Area: userArea}
 	case "district":
-		return userState, userDistrict, nil
+		return resolvedLeaderboardScope{State: userState, District: userDistrict}
 	case "state":
-		return userState, nil, nil
+		return resolvedLeaderboardScope{State: userState}
+	case "country":
+		return resolvedLeaderboardScope{CountryCode: userCC}
+	case "region":
+		return resolvedLeaderboardScope{CountryCode: userCC, Region: userRegion}
+	case "city":
+		return resolvedLeaderboardScope{CountryCode: userCC, Region: userRegion, CityKey: userCityKey}
 	default:
-		return nil, nil, nil
+		return resolvedLeaderboardScope{}
 	}
 }
 
 // executeLeaderboardQuery executes window-ranked leaderboard aggregation in MySQL 8.0+.
 func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardParams,
-	state, district, area *string, callerUUID any) ([]LeaderboardEntry, int, error) {
+	loc resolvedLeaderboardScope, callerUUID any) ([]LeaderboardEntry, int, error) {
 
 	if pool == nil {
 		return []LeaderboardEntry{}, 0, nil
 	}
+
+	requireVisibleLocation := !isGlobalLeaderboardScope(params.Scope)
 
 	query := `WITH user_best AS (
 	    SELECT
 	        u.id AS user_id,
 	        u.display_name,
 	        u.username,
-	        u.area,
-	        u.district,
-	        u.state,
+	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.area ELSE NULL END AS area,
+	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.district ELSE NULL END AS district,
+	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.state ELSE NULL END AS state,
+	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.country_code ELSE NULL END AS country_code,
+	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.region ELSE NULL END AS region,
+	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.city ELSE NULL END AS city,
 	        MAX(m.reps) AS best_reps,
 	        MAX(m.created_at) AS latest_attempt_at
 	    FROM users u
@@ -485,11 +602,16 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	    WHERE m.status = 'verified'
 	      AND m.exercise = ?
 	      AND (u.profile_private = false OR u.id = ?)
+	      AND (? = false OR u.location_visible = true)
 	      AND (? IS NULL OR m.created_at >= ?)
 	      AND (? IS NULL OR lower(u.state) = lower(?))
 	      AND (? IS NULL OR lower(u.district) = lower(?))
 	      AND (? IS NULL OR lower(u.area) = lower(?))
-	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
+	      AND (? IS NULL OR u.country_code = ?)
+	      AND (? IS NULL OR u.region = ?)
+	      AND (? IS NULL OR u.city_key = ?)
+	    GROUP BY u.id, u.display_name, u.username, u.profile_private, u.location_visible,
+	             u.area, u.district, u.state, u.country_code, u.region, u.city
 	),
 	ranked AS (
 	    SELECT
@@ -499,6 +621,9 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	        area,
 	        district,
 	        state,
+	        country_code,
+	        region,
+	        city,
 	        best_reps,
 	        latest_attempt_at,
 	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS competitor_rank,
@@ -513,6 +638,9 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	    area,
 	    district,
 	    state,
+	    country_code,
+	    region,
+	    city,
 	    best_reps,
 	    total_count
 	FROM ranked
@@ -520,12 +648,17 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	LIMIT ? OFFSET ?`
 
 	rows, err := pool.Query(ctx, query,
+		callerUUID, callerUUID, callerUUID, callerUUID, callerUUID, callerUUID,
 		params.Exercise,
 		callerUUID,
+		requireVisibleLocation,
 		params.Since, params.Since,
-		state, state,
-		district, district,
-		area, area,
+		loc.State, loc.State,
+		loc.District, loc.District,
+		loc.Area, loc.Area,
+		loc.CountryCode, loc.CountryCode,
+		loc.Region, loc.Region,
+		loc.CityKey, loc.CityKey,
 		params.Limit, params.Offset,
 	)
 	if err != nil {
@@ -538,7 +671,12 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 
 	for rows.Next() {
 		var e LeaderboardEntry
-		if err := rows.Scan(&e.Rank, &e.UserID, &e.DisplayName, &e.Username, &e.Area, &e.District, &e.State, &e.BestReps, &total); err != nil {
+		if err := rows.Scan(
+			&e.Rank, &e.UserID, &e.DisplayName, &e.Username,
+			&e.Area, &e.District, &e.State,
+			&e.CountryCode, &e.Region, &e.City,
+			&e.BestReps, &total,
+		); err != nil {
 			return nil, 0, err
 		}
 		entries = append(entries, e)
@@ -549,11 +687,13 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 
 // executeCallerRankQuery fetches the caller's rank in the selected leaderboard partition.
 func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardParams,
-	state, district, area *string, userID string) (*LeaderboardEntry, error) {
+	loc resolvedLeaderboardScope, userID string) (*LeaderboardEntry, error) {
 
 	if pool == nil {
 		return nil, errors.New("no pool")
 	}
+
+	requireVisibleLocation := !isGlobalLeaderboardScope(params.Scope)
 
 	query := `WITH user_best AS (
 	    SELECT
@@ -563,17 +703,26 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 	        u.area,
 	        u.district,
 	        u.state,
+	        u.country_code,
+	        u.region,
+	        u.city,
 	        MAX(m.reps) AS best_reps,
 	        MAX(m.created_at) AS latest_attempt_at
 	    FROM users u
 	    JOIN max_rep_attempts m ON m.user_id = u.id
 	    WHERE m.status = 'verified'
 	      AND m.exercise = ?
+	      AND (u.profile_private = false OR u.id = ?)
+	      AND (? = false OR u.location_visible = true)
 	      AND (? IS NULL OR m.created_at >= ?)
 	      AND (? IS NULL OR lower(u.state) = lower(?))
 	      AND (? IS NULL OR lower(u.district) = lower(?))
 	      AND (? IS NULL OR lower(u.area) = lower(?))
-	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state
+	      AND (? IS NULL OR u.country_code = ?)
+	      AND (? IS NULL OR u.region = ?)
+	      AND (? IS NULL OR u.city_key = ?)
+	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state,
+	             u.country_code, u.region, u.city
 	),
 	ranked AS (
 	    SELECT
@@ -583,23 +732,37 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 	        area,
 	        district,
 	        state,
+	        country_code,
+	        region,
+	        city,
 	        best_reps,
 	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS competitor_rank
 	    FROM user_best
 	)
-	SELECT competitor_rank, user_id, display_name, username, area, district, state, best_reps
+	SELECT competitor_rank, user_id, display_name, username,
+	       area, district, state, country_code, region, city, best_reps
 	FROM ranked
 	WHERE user_id = ?`
 
 	var myRank LeaderboardEntry
 	err := pool.QueryRow(ctx, query,
 		params.Exercise,
-		params.Since, params.Since,
-		state, state,
-		district, district,
-		area, area,
 		userID,
-	).Scan(&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username, &myRank.Area, &myRank.District, &myRank.State, &myRank.BestReps)
+		requireVisibleLocation,
+		params.Since, params.Since,
+		loc.State, loc.State,
+		loc.District, loc.District,
+		loc.Area, loc.Area,
+		loc.CountryCode, loc.CountryCode,
+		loc.Region, loc.Region,
+		loc.CityKey, loc.CityKey,
+		userID,
+	).Scan(
+		&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username,
+		&myRank.Area, &myRank.District, &myRank.State,
+		&myRank.CountryCode, &myRank.Region, &myRank.City,
+		&myRank.BestReps,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -616,14 +779,14 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	state, district, area := resolveLocationScope(r.Context(), s.pool, userID, params)
+	loc := resolveLocationScope(r.Context(), s.pool, userID, params)
 
 	var callerUUID any = ""
 	if userID != "" {
 		callerUUID = userID
 	}
 
-	entries, total, err := executeLeaderboardQuery(r.Context(), s.pool, params, state, district, area, callerUUID)
+	entries, total, err := executeLeaderboardQuery(r.Context(), s.pool, params, loc, callerUUID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to load leaderboard: %v", err))
 		return
@@ -634,13 +797,15 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 		Scope:    params.Scope,
 		Period:   params.Period,
 		Total:    total,
+		Page:     params.Page,
+		PageSize: params.PageSize,
 		Limit:    params.Limit,
 		Offset:   params.Offset,
 		Entries:  entries,
 	}
 
 	if userID != "" {
-		if myRank, err := executeCallerRankQuery(r.Context(), s.pool, params, state, district, area, userID); err == nil {
+		if myRank, err := executeCallerRankQuery(r.Context(), s.pool, params, loc, userID); err == nil {
 			resp.MyRank = myRank
 		}
 	}

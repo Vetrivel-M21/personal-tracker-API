@@ -147,6 +147,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/competition/attempts", s.handleSubmitAttempt)
 	mux.HandleFunc("GET /api/competition/attempts/mine", s.handleListMyAttempts)
 	mux.HandleFunc("GET /api/competition/leaderboard", s.handleGetChallengeLeaderboard)
+	mux.HandleFunc("GET /api/locations/suggest", s.handleLocationSuggest)
 
 	// Admin verification of attempts
 	mux.HandleFunc("GET /api/admin/attempts/pending", s.handleAdminListPendingAttempts)

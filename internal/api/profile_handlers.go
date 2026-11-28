@@ -32,9 +32,13 @@ type meResponse struct {
 	CreatedAt      string `json:"created_at"`
 
 	// Location fields
-	Area     *string `json:"area"`
-	District *string `json:"district"`
-	State    *string `json:"state"`
+	Area            *string `json:"area"`
+	District        *string `json:"district"`
+	State           *string `json:"state"`
+	CountryCode     *string `json:"country_code"`
+	Region          *string `json:"region"`
+	City            *string `json:"city"`
+	LocationVisible bool    `json:"location_visible"`
 
 	// Referral & Roles
 	ReferralCode string `json:"referral_code"`
@@ -57,17 +61,17 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 
 	var displayName string
 	var xp int
-	var hasPassword, profilePrivate, hideHabits, isAdmin bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible bool
 	var dob *time.Time
 	var createdAt time.Time
-	var area, district, state *string
+	var area, district, state, countryCode, region, city *string
 	var referralCode string
 	err := s.pool.QueryRow(r.Context(),
 		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		        area, district, state, referral_code, is_admin
+		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin
 		 FROM users WHERE id = $1`, userID).
 		Scan(&displayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
-			&area, &district, &state, &referralCode, &isAdmin)
+			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load profile")
 		return
@@ -83,6 +87,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		ProfilePrivate: profilePrivate, HideHabits: hideHabits,
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
+		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
 		ReferralCode: referralCode, IsAdmin: isAdmin,
 	})
 }
@@ -96,9 +101,13 @@ type updateMeRequest struct {
 	HideHabits     *bool   `json:"hide_habits"`
 
 	// Location fields
-	Area     *string `json:"area"`
-	District *string `json:"district"`
-	State    *string `json:"state"`
+	Area            *string `json:"area"`
+	District        *string `json:"district"`
+	State           *string `json:"state"`
+	CountryCode     *string `json:"country_code"`
+	Region          *string `json:"region"`
+	City            *string `json:"city"`
+	LocationVisible *bool   `json:"location_visible"`
 }
 
 func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
@@ -133,21 +142,76 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		dobParam = &parsed
 	}
 
+	var countryCodeParam, regionParam, cityParam *string
+	if req.CountryCode != nil {
+		cc, err := validateCountryCode(*req.CountryCode)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		countryCodeParam = &cc
+	}
+	if req.Region != nil {
+		reg, err := validateLocationPart(*req.Region, "region")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		regionParam = &reg
+	}
+	if req.City != nil {
+		ct, err := validateLocationPart(*req.City, "city")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cityParam = &ct
+	}
+
+	// Load existing global location fields when any location component changes so
+	// city_key is always computed from the full (country_code, region, city) tuple.
+	var cityKeyParam *string
+	if countryCodeParam != nil || regionParam != nil || cityParam != nil {
+		var curCC, curReg, curCity *string
+		if err := s.pool.QueryRow(r.Context(),
+			`SELECT country_code, region, city FROM users WHERE id = $1`, userID).
+			Scan(&curCC, &curReg, &curCity); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update profile")
+			return
+		}
+		effCC := curCC
+		if countryCodeParam != nil {
+			effCC = countryCodeParam
+		}
+		effReg := curReg
+		if regionParam != nil {
+			effReg = regionParam
+		}
+		effCity := curCity
+		if cityParam != nil {
+			effCity = cityParam
+		}
+		cityKeyParam = computeCityKey(effCC, effReg, effCity)
+	}
+
 	var xp int
-	var hasPassword, profilePrivate, hideHabits, isAdmin bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible bool
 	var dob *time.Time
 	var createdAt time.Time
-	var area, district, state *string
+	var area, district, state, countryCode, region, city *string
 	var referralCode string
 	var currentDisplayName string
 	_, err := s.pool.Exec(r.Context(),
 		`UPDATE users SET display_name = COALESCE($2, display_name), date_of_birth = COALESCE($3, date_of_birth),
 		   profile_private = COALESCE($4, profile_private), hide_habits = COALESCE($5, hide_habits),
 		   area = COALESCE($6, area), district = COALESCE($7, district), state = COALESCE($8, state),
+		   country_code = COALESCE($9, country_code), region = COALESCE($10, region), city = COALESCE($11, city),
+		   city_key = COALESCE($12, city_key), location_visible = COALESCE($13, location_visible),
 		   updated_at = now()
 		 WHERE id = $1`,
 		userID, displayName, dobParam, req.ProfilePrivate, req.HideHabits,
-		req.Area, req.District, req.State)
+		req.Area, req.District, req.State,
+		countryCodeParam, regionParam, cityParam, cityKeyParam, req.LocationVisible)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
@@ -155,9 +219,10 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 
 	err = s.pool.QueryRow(r.Context(),
 		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		        area, district, state, referral_code, is_admin FROM users WHERE id = $1`, userID).
+		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin
+		 FROM users WHERE id = $1`, userID).
 		Scan(&currentDisplayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
-			&area, &district, &state, &referralCode, &isAdmin)
+			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
@@ -173,6 +238,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		ProfilePrivate: profilePrivate, HideHabits: hideHabits,
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
+		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
 		ReferralCode: referralCode, IsAdmin: isAdmin,
 	})
 }

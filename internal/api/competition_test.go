@@ -53,7 +53,7 @@ func TestParseLeaderboardParams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error parsing default params: %v", err)
 	}
-	if p1.Exercise != "pushup" || p1.Scope != "all" || p1.Period != "all_time" {
+	if p1.Exercise != "pushup" || p1.Scope != "global" || p1.Period != "all_time" {
 		t.Errorf("unexpected defaults: %+v", p1)
 	}
 	if p1.Limit != defaultLeaderboardLimit || p1.Offset != 0 {
@@ -86,9 +86,9 @@ func TestParseLeaderboardParams(t *testing.T) {
 	}
 
 	// 4. Invalid scope
-	req4 := httptest.NewRequest("GET", "/api/competition/leaderboard?scope=country", nil)
+	req4 := httptest.NewRequest("GET", "/api/competition/leaderboard?scope=planet", nil)
 	if _, err := parseLeaderboardParams(req4); err == nil {
-		t.Errorf("expected error for invalid scope 'country'")
+		t.Errorf("expected error for invalid scope 'planet'")
 	}
 
 	// 5. Invalid period
