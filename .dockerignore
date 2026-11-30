@@ -1,0 +1,6 @@
+.git
+.env
+server.exe
+api.exe
+*.md
+test_*.py

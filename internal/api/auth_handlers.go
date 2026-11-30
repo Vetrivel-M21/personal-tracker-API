@@ -745,3 +745,192 @@ func isAlphanumericReferralCode(s string) bool {
 	}
 	return true
 }
+
+type emailOTPRequest struct {
+	Email string `json:"email"`
+}
+
+func (s *Server) handleRequestEmailLoginOTP(w http.ResponseWriter, r *http.Request) {
+	var req emailOTPRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if err := validateEmail(email); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	code, err := generateVerificationCode()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate sign-in code")
+		return
+	}
+
+	expiresAt := time.Now().Add(verificationCodeTTL)
+	if _, err := s.pool.Exec(r.Context(),
+		`INSERT INTO email_login_otps (email, code_hash, expires_at, created_at)
+		 VALUES ($1, $2, $3, now())
+		 ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), expires_at = VALUES(expires_at), created_at = now()`,
+		email, hashVerificationCode(code), expiresAt); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to store sign-in code")
+		return
+	}
+
+	if err := sendEmailLoginOTPEmail(s.cfg, email, code); err != nil {
+		if errors.Is(err, errEmailNotConfigured) {
+			writeError(w, http.StatusInternalServerError, "email sending is not configured on this server")
+			return
+		}
+		log.Printf("email login OTP send failed for %s: %v", email, err)
+		writeError(w, http.StatusBadGateway, "failed to send sign-in code")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sent":       true,
+		"email_hint": maskEmail(email),
+	})
+}
+
+type verifyEmailOTPRequest struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
+}
+
+func (s *Server) handleVerifyEmailLoginOTP(w http.ResponseWriter, r *http.Request) {
+	var req verifyEmailOTPRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	code := strings.TrimSpace(req.Code)
+	if err := validateEmail(email); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(code) != verificationCodeLength {
+		writeError(w, http.StatusBadRequest, "verification code must be 6 digits")
+		return
+	}
+
+	var storedHash string
+	var expiresAt time.Time
+	err := s.pool.QueryRow(r.Context(),
+		`SELECT code_hash, expires_at FROM email_login_otps WHERE email = $1`, email).
+		Scan(&storedHash, &expiresAt)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid or expired sign-in code")
+		return
+	}
+	if time.Now().After(expiresAt) || storedHash != hashVerificationCode(code) {
+		writeError(w, http.StatusUnauthorized, "invalid or expired sign-in code")
+		return
+	}
+	_, _ = s.pool.Exec(r.Context(), `DELETE FROM email_login_otps WHERE email = $1`, email)
+
+	var userID, username, displayName, referralCode string
+	var xp int
+	var hasPassword, isAdmin, needsProfileSetup bool
+	var dob *time.Time
+	var createdAt time.Time
+	var area, district, state *string
+
+	err = s.pool.QueryRow(r.Context(),
+		`SELECT id, username, display_name, xp, has_password, date_of_birth, created_at,
+		        area, district, state, referral_code, is_admin, needs_profile_setup
+		 FROM users WHERE lower(email) = $1`, email).
+		Scan(&userID, &username, &displayName, &xp, &hasPassword, &dob, &createdAt,
+			&area, &district, &state, &referralCode, &isAdmin, &needsProfileSetup)
+
+	status := http.StatusOK
+	if errors.Is(err, sql.ErrNoRows) {
+		// Create new verified passwordless user and prompt for username & display name
+		userID = uuid.NewString()
+		shortID := strings.ReplaceAll(userID, "-", "")[:8]
+		username = "athlete_" + shortID
+		displayName = ""
+		referralCode = strings.ToUpper(shortID)
+		needsProfileSetup = true
+		createdAt = time.Now()
+		randomHash, hashErr := hashPassword(uuid.NewString())
+		if hashErr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to create account")
+			return
+		}
+
+		tx, txErr := s.pool.BeginTx(r.Context())
+		if txErr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to create account")
+			return
+		}
+		if _, err := tx.Exec(r.Context(),
+			`INSERT INTO users (id, username, password_hash, display_name, email, email_verified,
+			                    has_password, referral_code, needs_profile_setup, created_at)
+			 VALUES ($1, $2, $3, $4, $5, true, false, $6, true, $7)`,
+			userID, username, randomHash, displayName, email, referralCode, createdAt); err != nil {
+			_ = tx.Rollback(r.Context())
+			writeError(w, http.StatusInternalServerError, "failed to create account")
+			return
+		}
+		for _, h := range defaultHabits {
+			if _, err := tx.Exec(r.Context(),
+				`INSERT INTO habits (id, user_id, name, color, icon) VALUES ($1, $2, $3, $4, $5)`,
+				uuid.NewString(), userID, h.Name, h.Color, h.Icon); err != nil {
+				_ = tx.Rollback(r.Context())
+				writeError(w, http.StatusInternalServerError, "failed to create account")
+				return
+			}
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to create account")
+			return
+		}
+		status = http.StatusCreated
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to log in")
+		return
+	} else {
+		_, _ = s.pool.Exec(r.Context(), `UPDATE users SET email_verified = true WHERE id = $1`, userID)
+		if strings.TrimSpace(displayName) == "" {
+			needsProfileSetup = true
+		}
+	}
+
+	refreshToken, err := createSession(r.Context(), s.pool, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to log in")
+		return
+	}
+	accessToken, err := generateAccessToken(s.cfg.JWTSecret, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to log in")
+		return
+	}
+	setAuthCookies(w, accessToken, refreshToken)
+
+	dateOfBirth, age := formatDOBAndAge(dob)
+	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	me := meResponse{
+		ID: userID, Username: username, DisplayName: displayName, XP: xp,
+		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
+		HasPassword: hasPassword,
+		DateOfBirth: dateOfBirth, Age: age,
+		CreatedAt: createdAt.Format(time.RFC3339),
+		Area: area, District: district, State: state,
+		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
+	}
+
+	if isMobileClient(r) {
+		writeJSON(w, status, authResponse{
+			meResponse:   me,
+			AccessToken:  accessToken,
+			RefreshToken: refreshToken,
+		})
+		return
+	}
+
+	writeJSON(w, status, me)
+}

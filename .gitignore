@@ -11,6 +11,7 @@
 *.dylib
 server_p
 server_p.exe
+api.exe
 bin/
 dist/
 

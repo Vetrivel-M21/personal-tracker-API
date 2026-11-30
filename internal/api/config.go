@@ -27,6 +27,12 @@ type Config struct {
 	SMTPPassword string
 	SMTPFrom     string
 
+	// Bird Email API (preferred over SMTP when BIRD_API_KEY is set)
+	BirdAPIKey    string
+	BirdAPIURL    string
+	BirdFromEmail string
+	BirdFromName  string
+
 	// Dev convenience: auto-verify new accounts without SMTP (restricted to local dev)
 	DevAutoVerify bool
 
@@ -73,6 +79,10 @@ func LoadConfig() (*Config, error) {
 		SMTPUsername:   os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:   os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:       os.Getenv("SMTP_FROM"),
+		BirdAPIKey:     os.Getenv("BIRD_API_KEY"),
+		BirdAPIURL:     os.Getenv("BIRD_API_URL"),
+		BirdFromEmail:  os.Getenv("BIRD_FROM_EMAIL"),
+		BirdFromName:   os.Getenv("BIRD_FROM_NAME"),
 
 		RateLimitEnabled:              parseEnvBool("RATE_LIMIT_ENABLED", true),
 		RateLimitLoginPerMinute:       parseEnvInt("RATE_LIMIT_LOGIN_PER_MINUTE", 10),
@@ -92,6 +102,12 @@ func LoadConfig() (*Config, error) {
 	}
 	if cfg.Port == "" {
 		cfg.Port = "8080"
+	}
+	if cfg.BirdAPIURL == "" {
+		cfg.BirdAPIURL = "https://eu1.platform.bird.com/v1/email/messages"
+	}
+	if cfg.BirdFromName == "" {
+		cfg.BirdFromName = "aurafit"
 	}
 
 	cfg.DevAutoVerify = parseEnvBool("DEV_AUTO_VERIFY", false)

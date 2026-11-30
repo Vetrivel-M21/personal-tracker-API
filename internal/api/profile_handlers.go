@@ -10,6 +10,7 @@ import (
 // signup, login, and GET /api/me.
 type meResponse struct {
 	ID             string `json:"id"`
+	Username       string `json:"username"`
 	DisplayName    string `json:"display_name"`
 	XP             int    `json:"xp"`
 	Level          int    `json:"level"`
@@ -41,8 +42,9 @@ type meResponse struct {
 	LocationVisible bool    `json:"location_visible"`
 
 	// Referral & Roles
-	ReferralCode string `json:"referral_code"`
-	IsAdmin      bool   `json:"is_admin"`
+	ReferralCode      string `json:"referral_code"`
+	IsAdmin           bool   `json:"is_admin"`
+	NeedsProfileSetup bool   `json:"needs_profile_setup"`
 }
 
 // formatDOBAndAge converts a nullable birth date into the (date_of_birth,
@@ -59,19 +61,19 @@ func formatDOBAndAge(dob *time.Time) (*string, *int) {
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 
-	var displayName string
+	var username, displayName string
 	var xp int
-	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible, needsProfileSetup bool
 	var dob *time.Time
 	var createdAt time.Time
 	var area, district, state, countryCode, region, city *string
 	var referralCode string
 	err := s.pool.QueryRow(r.Context(),
-		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin
+		`SELECT username, display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
+		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin, needs_profile_setup
 		 FROM users WHERE id = $1`, userID).
-		Scan(&displayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
-			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin)
+		Scan(&username, &displayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
+			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin, &needsProfileSetup)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load profile")
 		return
@@ -80,7 +82,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
 	writeJSON(w, http.StatusOK, meResponse{
-		ID: userID, DisplayName: displayName, XP: xp,
+		ID: userID, Username: username, DisplayName: displayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
 		HasPassword: hasPassword,
 		DateOfBirth: dateOfBirth, Age: age,
@@ -88,12 +90,13 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
 		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
-		ReferralCode: referralCode, IsAdmin: isAdmin,
+		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
 	})
 }
 
 type updateMeRequest struct {
-	DisplayName string `json:"display_name"`
+	Username    *string `json:"username"`
+	DisplayName string  `json:"display_name"`
 	// DateOfBirth (ISO YYYY-MM-DD), ProfilePrivate, and HideHabits are all
 	// optional - nil means "don't change".
 	DateOfBirth    *string `json:"date_of_birth"`
@@ -118,6 +121,23 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	var usernameParam *string
+	if req.Username != nil {
+		trimmedUser := strings.TrimSpace(*req.Username)
+		if err := validateUsername(trimmedUser); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		var conflictID string
+		if err := s.pool.QueryRow(r.Context(),
+			`SELECT id FROM users WHERE lower(username) = lower($1) AND id <> $2`,
+			trimmedUser, userID).Scan(&conflictID); err == nil {
+			writeError(w, http.StatusConflict, "username is already taken")
+			return
+		}
+		usernameParam = &trimmedUser
+	}
+
 	var displayName *string
 	if strings.TrimSpace(req.DisplayName) != "" {
 		if err := validateDisplayName(req.DisplayName); err != nil {
@@ -195,34 +215,36 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var xp int
-	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible, needsProfileSetup bool
 	var dob *time.Time
 	var createdAt time.Time
 	var area, district, state, countryCode, region, city *string
 	var referralCode string
-	var currentDisplayName string
+	var currentUsername, currentDisplayName string
 	_, err := s.pool.Exec(r.Context(),
-		`UPDATE users SET display_name = COALESCE($2, display_name), date_of_birth = COALESCE($3, date_of_birth),
+		`UPDATE users SET username = COALESCE($14, username),
+		   display_name = COALESCE($2, display_name), date_of_birth = COALESCE($3, date_of_birth),
 		   profile_private = COALESCE($4, profile_private), hide_habits = COALESCE($5, hide_habits),
 		   area = COALESCE($6, area), district = COALESCE($7, district), state = COALESCE($8, state),
 		   country_code = COALESCE($9, country_code), region = COALESCE($10, region), city = COALESCE($11, city),
 		   city_key = COALESCE($12, city_key), location_visible = COALESCE($13, location_visible),
+		   needs_profile_setup = CASE WHEN $2 IS NOT NULL THEN false ELSE needs_profile_setup END,
 		   updated_at = now()
 		 WHERE id = $1`,
 		userID, displayName, dobParam, req.ProfilePrivate, req.HideHabits,
 		req.Area, req.District, req.State,
-		countryCodeParam, regionParam, cityParam, cityKeyParam, req.LocationVisible)
+		countryCodeParam, regionParam, cityParam, cityKeyParam, req.LocationVisible, usernameParam)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
 	}
 
 	err = s.pool.QueryRow(r.Context(),
-		`SELECT display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin
+		`SELECT username, display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
+		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin, needs_profile_setup
 		 FROM users WHERE id = $1`, userID).
-		Scan(&currentDisplayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
-			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin)
+		Scan(&currentUsername, &currentDisplayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
+			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin, &needsProfileSetup)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
@@ -231,7 +253,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
 	writeJSON(w, http.StatusOK, meResponse{
-		ID: userID, DisplayName: currentDisplayName, XP: xp,
+		ID: userID, Username: currentUsername, DisplayName: currentDisplayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
 		HasPassword: hasPassword,
 		DateOfBirth: dateOfBirth, Age: age,
@@ -239,7 +261,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
 		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
-		ReferralCode: referralCode, IsAdmin: isAdmin,
+		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
 	})
 }
 

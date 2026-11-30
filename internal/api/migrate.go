@@ -41,6 +41,31 @@ func RunMigrations(databaseURL string) error {
 	}
 
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		var dirtyErr migrate.ErrDirty
+		if errors.As(err, &dirtyErr) && dirtyErr.Version == 20 {
+			// Recover from earlier MySQL 8 REGEXP failure in 0020_global_location.up.sql
+			cleanupStmts := []string{
+				`DROP INDEX users_country_region_city_key_idx ON users`,
+				`DROP INDEX users_country_region_idx ON users`,
+				`DROP INDEX users_country_code_idx ON users`,
+				`ALTER TABLE users DROP CHECK chk_users_country_code`,
+				`ALTER TABLE users DROP COLUMN location_visible`,
+				`ALTER TABLE users DROP COLUMN city_key`,
+				`ALTER TABLE users DROP COLUMN city`,
+				`ALTER TABLE users DROP COLUMN region`,
+				`ALTER TABLE users DROP COLUMN country_code`,
+			}
+			for _, stmt := range cleanupStmts {
+				_, _ = db.Exec(stmt)
+			}
+			if forceErr := m.Force(19); forceErr != nil {
+				return fmt.Errorf("force migration version 19: %w", forceErr)
+			}
+			if retryErr := m.Up(); retryErr != nil && !errors.Is(retryErr, migrate.ErrNoChange) {
+				return fmt.Errorf("run mysql migrations after recovery: %w", retryErr)
+			}
+			return nil
+		}
 		return fmt.Errorf("run mysql migrations: %w", err)
 	}
 

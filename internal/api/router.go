@@ -33,7 +33,12 @@ func (s *Server) PurgeExpiredSessions(ctx context.Context) error {
 func (s *Server) withAuthExceptPublic(next http.Handler) http.Handler {
 	protected := s.requireAuth(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/auth/") {
+		if r.URL.Path == "/healthz" ||
+			r.URL.Path == "/privacy-policy" ||
+			r.URL.Path == "/privacy" ||
+			r.URL.Path == "/account-deletion" ||
+			r.URL.Path == "/delete-account" ||
+			strings.HasPrefix(r.URL.Path, "/api/auth/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -60,6 +65,10 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /privacy-policy", s.handlePrivacyPolicy)
+	mux.HandleFunc("GET /privacy", s.handlePrivacyPolicy)
+	mux.HandleFunc("GET /account-deletion", s.handleAccountDeletion)
+	mux.HandleFunc("GET /delete-account", s.handleAccountDeletion)
 
 	mux.HandleFunc("POST /api/auth/signup", s.handleSignup)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
@@ -70,6 +79,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/resend-verification", s.handleResendVerification)
 	mux.HandleFunc("POST /api/auth/forgot-password", s.handleForgotPassword)
 	mux.HandleFunc("POST /api/auth/reset-password", s.handleResetPassword)
+	mux.HandleFunc("POST /api/auth/email/request-otp", s.handleRequestEmailLoginOTP)
+	mux.HandleFunc("POST /api/auth/email/verify-otp", s.handleVerifyEmailLoginOTP)
 
 	mux.HandleFunc("GET /api/me", s.handleGetMe)
 	mux.HandleFunc("PATCH /api/me", s.handleUpdateMe)
