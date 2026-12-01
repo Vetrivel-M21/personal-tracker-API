@@ -144,8 +144,7 @@ func (s *Server) handleUnlockCalisthenicsSkill(w http.ResponseWriter, r *http.Re
 	}
 
 	if _, err := s.pool.Exec(r.Context(),
-		`INSERT INTO unlocked_calisthenics_skills (user_id, skill_id) VALUES ($1, $2)
-		 ON CONFLICT (user_id, skill_id) DO NOTHING`, userID, skillID); err != nil {
+		`INSERT IGNORE INTO unlocked_calisthenics_skills (user_id, skill_id) VALUES ($1, $2)`, userID, skillID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to unlock skill")
 		return
 	}
