@@ -41,6 +41,9 @@ type QuestResponse struct {
 	Title         string      `json:"title"`
 	Description   string      `json:"description"`
 	RewardXP      int         `json:"reward_xp"`
+	Kind          string      `json:"kind,omitempty"`
+	SplitDayID    *string     `json:"split_day_id,omitempty"`
+	LinkedDayName *string     `json:"linked_day_name,omitempty"`
 	StartedAt     *time.Time  `json:"started_at,omitempty"`
 	CompletedAt   *time.Time  `json:"completed_at,omitempty"`
 	FailureReason *string     `json:"failure_reason,omitempty"`
@@ -107,13 +110,25 @@ func loadQuestDetail(ctx context.Context, db dbExecutor, questID string) (QuestR
 	var questDate time.Time
 	var startedAt, completedAt *time.Time
 	var failureReason *string
+	var kind sql.NullString
+	var splitDayID, linkedDayName *string
 
 	err := db.QueryRow(ctx,
-		"SELECT id, user_id, quest_date, `rank`, status, title, description, reward_xp, started_at, completed_at, failure_reason FROM quests WHERE id = $1", questID).
-		Scan(&qr.ID, &qr.UserID, &questDate, &qr.Rank, &qr.Status, &qr.Title, &qr.Description, &qr.RewardXP, &startedAt, &completedAt, &failureReason)
+		`SELECT q.id, q.user_id, q.quest_date, q.`+"`rank`"+`, q.status, q.title, q.description, q.reward_xp,
+		        q.kind, q.split_day_id, wsd.name, q.started_at, q.completed_at, q.failure_reason
+		 FROM quests q
+		 LEFT JOIN workout_split_days wsd ON wsd.id = q.split_day_id
+		 WHERE q.id = $1`, questID).
+		Scan(&qr.ID, &qr.UserID, &questDate, &qr.Rank, &qr.Status, &qr.Title, &qr.Description, &qr.RewardXP,
+			&kind, &splitDayID, &linkedDayName, &startedAt, &completedAt, &failureReason)
 	if err != nil {
 		return qr, err
 	}
+	if kind.Valid {
+		qr.Kind = kind.String
+	}
+	qr.SplitDayID = splitDayID
+	qr.LinkedDayName = linkedDayName
 	qr.QuestDate = questDate.Format("2006-01-02")
 	qr.StartedAt = startedAt
 	qr.CompletedAt = completedAt

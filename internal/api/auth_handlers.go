@@ -249,6 +249,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	onboardingCompleted, hasActivePlan := loadOnboardingFlags(r.Context(), s.pool, userID)
 	me := meResponse{
 		ID: userID, DisplayName: displayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
@@ -257,6 +258,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
 		ReferralCode: referralCode, IsAdmin: isAdmin,
+		OnboardingCompleted: onboardingCompleted, HasActivePlan: hasActivePlan,
 	}
 
 	if isMobileClient(r) {
@@ -344,6 +346,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	onboardingCompleted, hasActivePlan := loadOnboardingFlags(r.Context(), s.pool, userID)
 	me := meResponse{
 		ID: userID, DisplayName: displayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
@@ -352,6 +355,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
 		ReferralCode: referralCode, IsAdmin: isAdmin,
+		OnboardingCompleted: onboardingCompleted, HasActivePlan: hasActivePlan,
 	}
 
 	if isMobileClient(r) {
@@ -709,6 +713,7 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	onboardingCompleted, hasActivePlan := loadOnboardingFlags(r.Context(), s.pool, userID)
 	me := meResponse{
 		ID: userID, DisplayName: displayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
@@ -717,6 +722,7 @@ func (s *Server) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
 		ReferralCode: referralCode, IsAdmin: isAdmin,
+		OnboardingCompleted: onboardingCompleted, HasActivePlan: hasActivePlan,
 	}
 
 	if isMobileClient(r) {
@@ -913,6 +919,7 @@ func (s *Server) handleVerifyEmailLoginOTP(w http.ResponseWriter, r *http.Reques
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	onboardingCompleted, hasActivePlan := loadOnboardingFlags(r.Context(), s.pool, userID)
 	me := meResponse{
 		ID: userID, Username: username, DisplayName: displayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
@@ -921,6 +928,7 @@ func (s *Server) handleVerifyEmailLoginOTP(w http.ResponseWriter, r *http.Reques
 		CreatedAt: createdAt.Format(time.RFC3339),
 		Area: area, District: district, State: state,
 		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
+		OnboardingCompleted: onboardingCompleted, HasActivePlan: hasActivePlan,
 	}
 
 	if isMobileClient(r) {

@@ -411,6 +411,7 @@ type dayResponse struct {
 	ID        string             `json:"id"`
 	Name      string             `json:"name"`
 	Order     int                `json:"order"`
+	Weekday   *int               `json:"weekday,omitempty"`
 	IsRest    bool               `json:"is_rest"`
 	Exercises []exerciseResponse `json:"exercises"`
 }
@@ -468,14 +469,14 @@ func loadSplitDetail(ctx context.Context, db dbExecutor, splitID string) (splitR
 	}
 
 	dayRows, err := db.Query(ctx,
-		`SELECT id, name, day_order, is_rest FROM workout_split_days WHERE split_id = $1 ORDER BY day_order`, splitID)
+		`SELECT id, name, day_order, weekday, is_rest FROM workout_split_days WHERE split_id = $1 ORDER BY day_order`, splitID)
 	if err != nil {
 		return splitResponse{}, err
 	}
 	sr.Days = []dayResponse{}
 	for dayRows.Next() {
 		var d dayResponse
-		if err := dayRows.Scan(&d.ID, &d.Name, &d.Order, &d.IsRest); err != nil {
+		if err := dayRows.Scan(&d.ID, &d.Name, &d.Order, &d.Weekday, &d.IsRest); err != nil {
 			dayRows.Close()
 			return splitResponse{}, err
 		}

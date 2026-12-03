@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -42,11 +43,23 @@ type meResponse struct {
 	LocationVisible bool    `json:"location_visible"`
 
 	// Referral & Roles
-	ReferralCode      string `json:"referral_code"`
-	IsAdmin           bool   `json:"is_admin"`
-	NeedsProfileSetup bool   `json:"needs_profile_setup"`
-	ArenaWaitlist     bool   `json:"arena_waitlist"`
-	Timezone          string `json:"timezone"`
+	ReferralCode        string `json:"referral_code"`
+	IsAdmin             bool   `json:"is_admin"`
+	NeedsProfileSetup   bool   `json:"needs_profile_setup"`
+	ArenaWaitlist       bool   `json:"arena_waitlist"`
+	Timezone            string `json:"timezone"`
+	OnboardingCompleted bool   `json:"onboarding_completed"`
+	HasActivePlan       bool   `json:"has_active_plan"`
+}
+
+func loadOnboardingFlags(ctx context.Context, db dbExecutor, userID string) (onboardingCompleted bool, hasActivePlan bool) {
+	_ = db.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM user_profiles WHERE user_id = $1 AND onboarding_completed_at IS NOT NULL)`,
+		userID).Scan(&onboardingCompleted)
+	_ = db.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM workout_splits WHERE user_id = $1 AND is_active = true)`,
+		userID).Scan(&hasActivePlan)
+	return onboardingCompleted, hasActivePlan
 }
 
 // formatDOBAndAge converts a nullable birth date into the (date_of_birth,
@@ -83,6 +96,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	onboardingCompleted, hasActivePlan := loadOnboardingFlags(r.Context(), s.pool, userID)
 	writeJSON(w, http.StatusOK, meResponse{
 		ID: userID, Username: username, DisplayName: displayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
@@ -94,6 +108,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
 		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
 		ArenaWaitlist: arenaWaitlist, Timezone: timezone,
+		OnboardingCompleted: onboardingCompleted, HasActivePlan: hasActivePlan,
 	})
 }
 
@@ -270,6 +285,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 
 	dateOfBirth, age := formatDOBAndAge(dob)
 	level, xpIntoLevel, xpForNextLevel := levelFromXP(xp)
+	onboardingCompleted, hasActivePlan := loadOnboardingFlags(r.Context(), s.pool, userID)
 	writeJSON(w, http.StatusOK, meResponse{
 		ID: userID, Username: currentUsername, DisplayName: currentDisplayName, XP: xp,
 		Level: level, XPIntoLevel: xpIntoLevel, XPForNextLevel: xpForNextLevel,
@@ -281,6 +297,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
 		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
 		ArenaWaitlist: arenaWaitlist, Timezone: timezone,
+		OnboardingCompleted: onboardingCompleted, HasActivePlan: hasActivePlan,
 	})
 }
 
