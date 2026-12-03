@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -77,20 +78,7 @@ type HunterProfileResponse struct {
 }
 
 func hunterRankFromLevel(level int) string {
-	switch {
-	case level >= 50:
-		return "S"
-	case level >= 40:
-		return "A"
-	case level >= 30:
-		return "B"
-	case level >= 20:
-		return "C"
-	case level >= 10:
-		return "D"
-	default:
-		return "E"
-	}
+	return tierForLevel(level).Rank
 }
 
 func ensureUserStats(ctx context.Context, db dbExecutor, userID string) (HunterStats, error) {
@@ -151,8 +139,62 @@ func loadQuestDetail(ctx context.Context, db dbExecutor, questID string) (QuestR
 	return qr, rows.Err()
 }
 
-func resolveLazyQuestFailures(ctx context.Context, tx *Tx, userID string) error {
-	todayStr := time.Now().UTC().Format("2006-01-02")
+func parseUserLocation(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+func questDateTimeInLocation(now time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+}
+
+func questDateStringInLocation(now time.Time, tz string) string {
+	loc := parseUserLocation(tz)
+	return now.In(loc).Format("2006-01-02")
+}
+
+func loadUserLocation(ctx context.Context, db dbExecutor, userID string) *time.Location {
+	if db == nil || userID == "" {
+		return time.UTC
+	}
+	var tz string
+	if err := db.QueryRow(ctx, `SELECT timezone FROM users WHERE id = $1`, userID).Scan(&tz); err != nil {
+		return time.UTC
+	}
+	return parseUserLocation(tz)
+}
+
+// evaluateQuestCompletionXP computes the server-authoritative XP reward and
+// anti-cheat suspicious flag for a quest completion.
+func evaluateQuestCompletionXP(baseRewardXP, setsCount, elapsedSeconds, dailyXPEarnedSoFar int) (xpAwarded int, suspicious bool) {
+	if setsCount < MinQuestSets || elapsedSeconds < setsCount*MinSecondsPerSet {
+		suspicious = true
+		xpAwarded = int(math.Round(float64(baseRewardXP) * SuspiciousXPRatio))
+	} else {
+		xpAwarded = baseRewardXP
+	}
+	remainingCap := DailyQuestXPCap - dailyXPEarnedSoFar
+	if remainingCap <= 0 {
+		return 0, suspicious
+	}
+	if xpAwarded > remainingCap {
+		xpAwarded = remainingCap
+	}
+	return xpAwarded, suspicious
+}
+
+func resolveLazyQuestFailures(ctx context.Context, tx *Tx, userID, todayStr string) error {
 	rows, err := tx.Query(ctx,
 		`SELECT id FROM quests WHERE user_id = $1 AND quest_date < $2 AND status IN ('pending', 'in_progress')`,
 		userID, todayStr)
@@ -192,13 +234,70 @@ func resolveLazyQuestFailures(ctx context.Context, tx *Tx, userID string) error 
 	return nil
 }
 
+func syncQuestItemsFromWorkouts(ctx context.Context, tx *Tx, userID, questID, questDate string) error {
+	var sessionsWithTickedSets int
+	var tickedSetsTotal int
+	err := tx.QueryRow(ctx,
+		`SELECT COUNT(DISTINCT ws.id), COUNT(wss.id)
+		 FROM workout_sessions ws
+		 JOIN workout_session_sets wss ON wss.session_id = ws.id
+		 WHERE ws.user_id = $1 AND ws.session_date = $2 AND wss.is_ticked = 1`,
+		userID, questDate).Scan(&sessionsWithTickedSets, &tickedSetsTotal)
+	if err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(ctx,
+		`SELECT id, target_count, unit FROM quest_items WHERE quest_id = $1`, questID)
+	if err != nil {
+		return err
+	}
+	type itemRow struct {
+		id     string
+		target int
+		unit   string
+	}
+	var items []itemRow
+	for rows.Next() {
+		var r itemRow
+		if err := rows.Scan(&r.id, &r.target, &r.unit); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, r)
+	}
+	rows.Close()
+
+	for _, itm := range items {
+		derived := tickedSetsTotal
+		if strings.EqualFold(itm.unit, "session") {
+			if sessionsWithTickedSets > 0 {
+				derived = 1
+			} else {
+				derived = 0
+			}
+		}
+		if derived > itm.target {
+			derived = itm.target
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE quest_items SET current_count = $1 WHERE id = $2`,
+			derived, itm.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleGetTodayQuest(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
-	todayStr := time.Now().UTC().Format("2006-01-02")
 
 	var response QuestResponse
 	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
-		if err := resolveLazyQuestFailures(r.Context(), tx, userID); err != nil {
+		loc := loadUserLocation(r.Context(), tx, userID)
+		todayStr := questDateStringInLocation(time.Now(), loc.String())
+
+		if err := resolveLazyQuestFailures(r.Context(), tx, userID, todayStr); err != nil {
 			return err
 		}
 
@@ -210,6 +309,7 @@ func (s *Server) handleGetTodayQuest(w http.ResponseWriter, r *http.Request) {
 		err := tx.QueryRow(r.Context(),
 			`SELECT id FROM quests WHERE user_id = $1 AND quest_date = $2`, userID, todayStr).Scan(&existingID)
 		if err == nil {
+			_ = syncQuestItemsFromWorkouts(r.Context(), tx, userID, existingID, todayStr)
 			qr, err := loadQuestDetail(r.Context(), tx, existingID)
 			if err != nil {
 				return err
@@ -228,61 +328,95 @@ func (s *Server) handleGetTodayQuest(w http.ResponseWriter, r *http.Request) {
 		rank := hunterRankFromLevel(level)
 
 		questID := uuid.New().String()
-		title := "Daily Awakening Training"
-		desc := "Mandatory physical trials to reinforce your body for higher rank gates. Complete all trials before midnight."
+		kind := "program"
+		var splitDayID *string
+		title := "Daily Awakening Trial"
+		desc := "Complete today's training session and log your working sets before midnight."
 		rewardXP := 100 + (level * 10)
-
-		items := []struct {
-			desc   string
-			target int
-			unit   string
-			stat   string
-		}{
-			{"Perform 50 Push-Ups", 50, "reps", "STR"},
-			{"Complete 1 Workout Session", 1, "session", "VIT"},
-			{"Hydrate & Log Daily Discipline", 1, "check", "END"},
+		if rewardXP > DailyQuestXPCap {
+			rewardXP = DailyQuestXPCap
 		}
 
-		if rank == "C" || rank == "B" {
-			title = "Advanced Hunter Trial"
-			desc = "High-tier conditioning trials required for mid-rank hunters."
-			items = []struct {
-				desc   string
-				target int
-				unit   string
-				stat   string
-			}{
-				{"Perform 80 Push-Ups / Pull-Ups", 80, "reps", "STR"},
-				{"Complete Core & Midline Stability", 60, "reps", "AGI"},
-				{"Complete 1 Hard Workout Session", 1, "session", "VIT"},
-			}
-		} else if rank == "A" || rank == "S" {
-			title = "Monarch Realm Crucible"
-			desc = "Supreme trials designed to push physical limits past human boundaries."
-			items = []struct {
-				desc   string
-				target int
-				unit   string
-				stat   string
-			}{
-				{"Perform 120 Calisthenics Reps", 120, "reps", "STR"},
-				{"High-Intensity Conditioning", 1, "session", "AGI"},
-				{"Master Level Workout", 1, "session", "VIT"},
+		type questItemSeed struct {
+			desc         string
+			target       int
+			unit         string
+			stat         string
+			exerciseName *string
+			exerciseID   *string
+		}
+		items := []questItemSeed{
+			{desc: "Complete Scheduled Training Session", target: 1, unit: "session", stat: "STR"},
+			{desc: "Log Working Sets", target: MinQuestSets, unit: "sets", stat: "VIT"},
+		}
+
+		// Link today's quest to today's active generated plan day if one exists
+		goWd := int(time.Now().In(loc).Weekday())
+		if goWd == 0 {
+			goWd = 7
+		}
+		var dayID, dayName string
+		var isRest bool
+		dayErr := tx.QueryRow(r.Context(),
+			`SELECT wsd.id, wsd.name, wsd.is_rest
+			 FROM workout_split_days wsd
+			 JOIN workout_splits ws ON ws.id = wsd.split_id
+			 WHERE ws.user_id = $1 AND ws.is_active = true AND ws.is_generated = true AND wsd.weekday = $2
+			 LIMIT 1`, userID, goWd).Scan(&dayID, &dayName, &isRest)
+		if dayErr == nil {
+			splitDayID = &dayID
+			title = dayName
+			if isRest {
+				desc = "Rest day: optional 10-minute mobility trial for bonus XP."
+				rewardXP = 40
+				mobName := "Guided Mobility Flow"
+				mobID := "ex-mobility-flow"
+				items = []questItemSeed{
+					{desc: "10-Minute Mobility Flow", target: 1, unit: "sets", stat: "VIT", exerciseName: &mobName, exerciseID: &mobID},
+				}
+			} else {
+				exRows, err := tx.Query(r.Context(),
+					`SELECT exercise_name, target_sets, exercise_id
+					 FROM workout_split_exercises
+					 WHERE split_day_id = $1 ORDER BY exercise_order`, dayID)
+				if err == nil {
+					var planItems []questItemSeed
+					for exRows.Next() {
+						var exName string
+						var tSets int
+						var exID *string
+						if err := exRows.Scan(&exName, &tSets, &exID); err == nil {
+							nameCopy := exName
+							planItems = append(planItems, questItemSeed{
+								desc:         exName,
+								target:       tSets,
+								unit:         "sets",
+								stat:         "STR",
+								exerciseName: &nameCopy,
+								exerciseID:   exID,
+							})
+						}
+					}
+					exRows.Close()
+					if len(planItems) > 0 {
+						items = planItems
+					}
+				}
 			}
 		}
 
 		if _, err := tx.Exec(r.Context(),
-			"INSERT INTO quests (id, user_id, quest_date, `rank`, status, title, description, reward_xp) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7)",
-			questID, userID, todayStr, rank, title, desc, rewardXP); err != nil {
+			"INSERT INTO quests (id, user_id, quest_date, `rank`, status, title, description, reward_xp, kind, split_day_id) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9)",
+			questID, userID, todayStr, rank, title, desc, rewardXP, kind, splitDayID); err != nil {
 			return fmt.Errorf("create quest: %w", err)
 		}
 
 		for _, itm := range items {
 			itemID := uuid.New().String()
 			if _, err := tx.Exec(r.Context(),
-				`INSERT INTO quest_items (id, quest_id, description, target_count, current_count, unit, stat_type)
-				 VALUES ($1,$2,$3,$4,0,$5,$6)`,
-				itemID, questID, itm.desc, itm.target, itm.unit, itm.stat); err != nil {
+				`INSERT INTO quest_items (id, quest_id, description, target_count, current_count, unit, stat_type, exercise_name, exercise_id)
+				 VALUES ($1,$2,$3,$4,0,$5,$6,$7,$8)`,
+				itemID, questID, itm.desc, itm.target, itm.unit, itm.stat, itm.exerciseName, itm.exerciseID); err != nil {
 				return fmt.Errorf("create quest item: %w", err)
 			}
 		}
@@ -350,22 +484,13 @@ func (s *Server) handleUpdateQuestProgress(w http.ResponseWriter, r *http.Reques
 	userID, _ := userIDFromContext(r.Context())
 	questID := r.PathValue("id")
 
-	var req struct {
-		ItemID *string `json:"itemId"`
-		Count  *int    `json:"count"`
-		Delta  *int    `json:"delta"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
 	var response QuestResponse
 	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
 		var owner string
 		var status string
+		var questDate time.Time
 		err := tx.QueryRow(r.Context(),
-			`SELECT user_id, status FROM quests WHERE id = $1`, questID).Scan(&owner, &status)
+			`SELECT user_id, status, quest_date FROM quests WHERE id = $1`, questID).Scan(&owner, &status, &questDate)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNotFound
 		}
@@ -380,16 +505,9 @@ func (s *Server) handleUpdateQuestProgress(w http.ResponseWriter, r *http.Reques
 			_, _ = tx.Exec(r.Context(), `UPDATE quests SET status = 'in_progress', started_at = now() WHERE id = $1`, questID)
 		}
 
-		if req.ItemID != nil && *req.ItemID != "" {
-			if req.Count != nil {
-				_, _ = tx.Exec(r.Context(),
-					`UPDATE quest_items SET current_count = $1 WHERE id = $2 AND quest_id = $3`,
-					*req.Count, *req.ItemID, questID)
-			} else if req.Delta != nil {
-				_, _ = tx.Exec(r.Context(),
-					`UPDATE quest_items SET current_count = current_count + $1 WHERE id = $2 AND quest_id = $3`,
-					*req.Delta, *req.ItemID, questID)
-			}
+		// Server-derived progress from logged ticked workout sets only (never client-controlled).
+		if err := syncQuestItemsFromWorkouts(r.Context(), tx, userID, questID, questDate.Format("2006-01-02")); err != nil {
+			return err
 		}
 
 		qr, err := loadQuestDetail(r.Context(), tx, questID)
@@ -414,9 +532,18 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 	questID := r.PathValue("id")
 
+	var req struct {
+		SessionID       *string `json:"session_id"`
+		ClientRequestID *string `json:"client_request_id"`
+	}
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+
 	var resp struct {
 		Quest          QuestResponse `json:"quest"`
 		XPEarned       int           `json:"xp_earned"`
+		Suspicious     bool          `json:"suspicious"`
 		Stats          HunterStats   `json:"stats"`
 		UnlockedTitles []string      `json:"unlocked_titles"`
 	}
@@ -433,38 +560,104 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 
-		if qr.Status == "completed" {
+		// Idempotency check by status or client_request_id
+		var existingReqID *string
+		var existingSuspicious bool
+		_ = tx.QueryRow(r.Context(),
+			`SELECT client_request_id, suspicious FROM quests WHERE id = $1`, questID).
+			Scan(&existingReqID, &existingSuspicious)
+
+		if qr.Status == "completed" ||
+			(req.ClientRequestID != nil && *req.ClientRequestID != "" && existingReqID != nil && *existingReqID == *req.ClientRequestID) {
 			stats, _ := ensureUserStats(r.Context(), tx, userID)
 			resp.Quest = qr
 			resp.XPEarned = 0
+			resp.Suspicious = existingSuspicious
 			resp.Stats = stats
 			resp.UnlockedTitles = []string{}
 			return nil
 		}
 
-		// Verify all items are completed
-		for _, itm := range qr.Items {
-			if itm.CurrentCount < itm.TargetCount {
-				return errors.New("all quest items must be completed before claiming rewards")
-			}
+		// Require a linked workout session on the quest date
+		var linkedSessionID string
+		var sessionCreatedAt time.Time
+		if req.SessionID != nil && strings.TrimSpace(*req.SessionID) != "" {
+			err = tx.QueryRow(r.Context(),
+				`SELECT id, created_at FROM workout_sessions WHERE id = $1 AND user_id = $2`,
+				strings.TrimSpace(*req.SessionID), userID).Scan(&linkedSessionID, &sessionCreatedAt)
+		} else {
+			err = tx.QueryRow(r.Context(),
+				`SELECT id, created_at FROM workout_sessions WHERE user_id = $1 AND session_date = $2 ORDER BY created_at DESC LIMIT 1`,
+				userID, qr.QuestDate).Scan(&linkedSessionID, &sessionCreatedAt)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("a logged workout session is required to complete this quest")
+		}
+		if err != nil {
+			return err
 		}
 
-		// Mark completed
+		// Sync item progress from server-side logged ticked sets
+		if err := syncQuestItemsFromWorkouts(r.Context(), tx, userID, questID, qr.QuestDate); err != nil {
+			return err
+		}
+
+		// Count ticked sets in the linked session
+		var setsCount int
+		if err := tx.QueryRow(r.Context(),
+			`SELECT COUNT(*) FROM workout_session_sets WHERE session_id = $1 AND user_id = $2 AND is_ticked = 1`,
+			linkedSessionID, userID).Scan(&setsCount); err != nil {
+			return err
+		}
+		if setsCount == 0 {
+			return errors.New("at least one ticked workout set is required to complete this quest")
+		}
+
+		// Compute elapsed seconds since quest start (or session start)
+		refStart := sessionCreatedAt
+		if qr.StartedAt != nil && qr.StartedAt.Before(refStart) {
+			refStart = *qr.StartedAt
+		}
+		elapsedSeconds := int(time.Since(refStart).Seconds())
+		if elapsedSeconds < 0 {
+			elapsedSeconds = 0
+		}
+
+		// Compute daily quest XP already earned today (user's local date)
+		var dailyXPEarned int
+		_ = tx.QueryRow(r.Context(),
+			`SELECT COALESCE(SUM(xe.amount), 0)
+			 FROM xp_events xe
+			 JOIN quests q ON q.id = xe.source_id
+			 WHERE xe.user_id = $1 AND xe.source = 'quest' AND q.quest_date = $2`,
+			userID, qr.QuestDate).Scan(&dailyXPEarned)
+
+		xpAwarded, suspicious := evaluateQuestCompletionXP(qr.RewardXP, setsCount, elapsedSeconds, dailyXPEarned)
+
+		// Mark completed with session link, suspicious flag, and client_request_id
+		var clientReqIDParam *string
+		if req.ClientRequestID != nil && strings.TrimSpace(*req.ClientRequestID) != "" {
+			v := strings.TrimSpace(*req.ClientRequestID)
+			clientReqIDParam = &v
+		}
 		if _, err := tx.Exec(r.Context(),
-			`UPDATE quests SET status = 'completed', completed_at = now() WHERE id = $1`, questID); err != nil {
+			`UPDATE quests SET status = 'completed', completed_at = now(), session_id = $2, suspicious = $3, client_request_id = COALESCE($4, client_request_id) WHERE id = $1`,
+			questID, linkedSessionID, suspicious, clientReqIDParam); err != nil {
 			return err
 		}
 
 		// Award XP
-		eventID := uuid.New().String()
-		if _, err := tx.Exec(r.Context(),
-			`INSERT INTO xp_events (id, user_id, amount, source, source_id) VALUES ($1,$2,$3,'quest',$4)`,
-			eventID, userID, qr.RewardXP, questID); err != nil {
-			return err
+		if xpAwarded > 0 {
+			eventID := uuid.New().String()
+			if _, err := tx.Exec(r.Context(),
+				`INSERT INTO xp_events (id, user_id, amount, source, source_id) VALUES ($1,$2,$3,'quest',$4)`,
+				eventID, userID, xpAwarded, questID); err != nil {
+				return err
+			}
+			_, _ = tx.Exec(r.Context(), `UPDATE users SET xp = xp + $1 WHERE id = $2`, xpAwarded, userID)
 		}
-		_, _ = tx.Exec(r.Context(), `UPDATE users SET xp = xp + $1 WHERE id = $2`, qr.RewardXP, userID)
 
-		// Increment Hunter Stats
+		// Increment Stats
 		stats, err := ensureUserStats(r.Context(), tx, userID)
 		if err != nil {
 			return err
@@ -492,7 +685,7 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 			`UPDATE user_stats SET str_stat = $1, agi_stat = $2, vit_stat = $3, end_stat = $4 WHERE user_id = $5`,
 			stats.STR, stats.AGI, stats.VIT, stats.END, userID)
 
-		// Check Title Unlocks
+		// Check Title Unlocks (IP-clean)
 		var unlocked []string
 		unlockTitle := func(titleName string) {
 			var exists bool
@@ -508,20 +701,20 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		unlockTitle("Awakened Hunter")
+		unlockTitle("Awakened")
 
 		var currentXP int
 		_ = tx.QueryRow(r.Context(), `SELECT xp FROM users WHERE id = $1`, userID).Scan(&currentXP)
 		level, _, _ := levelFromXP(currentXP)
 
 		if level >= 10 {
-			unlockTitle("E-Rank Striker")
+			unlockTitle("E-Rank Initiate")
 		}
 		if level >= 25 {
-			unlockTitle("Shadow Soldier")
+			unlockTitle("Vanguard")
 		}
 		if level >= 50 {
-			unlockTitle("Monarch of Fitness")
+			unlockTitle("Paragon")
 		}
 
 		updatedQuest, err := loadQuestDetail(r.Context(), tx, questID)
@@ -530,7 +723,8 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp.Quest = updatedQuest
-		resp.XPEarned = qr.RewardXP
+		resp.XPEarned = xpAwarded
+		resp.Suspicious = suspicious
 		resp.Stats = stats
 		resp.UnlockedTitles = unlocked
 		return nil
@@ -603,8 +797,9 @@ func (s *Server) handleGetHunterSystemProfile(w http.ResponseWriter, r *http.Req
 		eventRows.Close()
 	}
 
-	// Today's quest if any
-	todayStr := time.Now().UTC().Format("2006-01-02")
+	// Today's quest if any (computed in user's IANA timezone)
+	loc := loadUserLocation(r.Context(), s.pool, userID)
+	todayStr := questDateStringInLocation(time.Now(), loc.String())
 	var todayQuest *QuestResponse
 	var todayQID string
 	err = s.pool.QueryRow(r.Context(),

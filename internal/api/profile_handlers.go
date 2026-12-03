@@ -45,6 +45,8 @@ type meResponse struct {
 	ReferralCode      string `json:"referral_code"`
 	IsAdmin           bool   `json:"is_admin"`
 	NeedsProfileSetup bool   `json:"needs_profile_setup"`
+	ArenaWaitlist     bool   `json:"arena_waitlist"`
+	Timezone          string `json:"timezone"`
 }
 
 // formatDOBAndAge converts a nullable birth date into the (date_of_birth,
@@ -63,17 +65,17 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 
 	var username, displayName string
 	var xp int
-	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible, needsProfileSetup bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible, needsProfileSetup, arenaWaitlist bool
 	var dob *time.Time
 	var createdAt time.Time
 	var area, district, state, countryCode, region, city *string
-	var referralCode string
+	var referralCode, timezone string
 	err := s.pool.QueryRow(r.Context(),
 		`SELECT username, display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin, needs_profile_setup
+		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin, needs_profile_setup, arena_waitlist, timezone
 		 FROM users WHERE id = $1`, userID).
 		Scan(&username, &displayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
-			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin, &needsProfileSetup)
+			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin, &needsProfileSetup, &arenaWaitlist, &timezone)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load profile")
 		return
@@ -91,6 +93,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		Area: area, District: district, State: state,
 		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
 		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
+		ArenaWaitlist: arenaWaitlist, Timezone: timezone,
 	})
 }
 
@@ -111,6 +114,7 @@ type updateMeRequest struct {
 	Region          *string `json:"region"`
 	City            *string `json:"city"`
 	LocationVisible *bool   `json:"location_visible"`
+	Timezone        *string `json:"timezone"`
 }
 
 func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
@@ -214,12 +218,25 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		cityKeyParam = computeCityKey(effCC, effReg, effCity)
 	}
 
+	var timezoneParam *string
+	if req.Timezone != nil {
+		tz := strings.TrimSpace(*req.Timezone)
+		if tz == "" {
+			tz = "UTC"
+		}
+		if _, err := time.LoadLocation(tz); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid IANA timezone")
+			return
+		}
+		timezoneParam = &tz
+	}
+
 	var xp int
-	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible, needsProfileSetup bool
+	var hasPassword, profilePrivate, hideHabits, isAdmin, locationVisible, needsProfileSetup, arenaWaitlist bool
 	var dob *time.Time
 	var createdAt time.Time
 	var area, district, state, countryCode, region, city *string
-	var referralCode string
+	var referralCode, timezone string
 	var currentUsername, currentDisplayName string
 	_, err := s.pool.Exec(r.Context(),
 		`UPDATE users SET username = COALESCE($14, username),
@@ -228,12 +245,13 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		   area = COALESCE($6, area), district = COALESCE($7, district), state = COALESCE($8, state),
 		   country_code = COALESCE($9, country_code), region = COALESCE($10, region), city = COALESCE($11, city),
 		   city_key = COALESCE($12, city_key), location_visible = COALESCE($13, location_visible),
+		   timezone = COALESCE($15, timezone),
 		   needs_profile_setup = CASE WHEN $2 IS NOT NULL THEN false ELSE needs_profile_setup END,
 		   updated_at = now()
 		 WHERE id = $1`,
 		userID, displayName, dobParam, req.ProfilePrivate, req.HideHabits,
 		req.Area, req.District, req.State,
-		countryCodeParam, regionParam, cityParam, cityKeyParam, req.LocationVisible, usernameParam)
+		countryCodeParam, regionParam, cityParam, cityKeyParam, req.LocationVisible, usernameParam, timezoneParam)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
@@ -241,10 +259,10 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 
 	err = s.pool.QueryRow(r.Context(),
 		`SELECT username, display_name, xp, has_password, date_of_birth, profile_private, hide_habits, created_at,
-		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin, needs_profile_setup
+		        area, district, state, country_code, region, city, location_visible, referral_code, is_admin, needs_profile_setup, arena_waitlist, timezone
 		 FROM users WHERE id = $1`, userID).
 		Scan(&currentUsername, &currentDisplayName, &xp, &hasPassword, &dob, &profilePrivate, &hideHabits, &createdAt,
-			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin, &needsProfileSetup)
+			&area, &district, &state, &countryCode, &region, &city, &locationVisible, &referralCode, &isAdmin, &needsProfileSetup, &arenaWaitlist, &timezone)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update profile")
 		return
@@ -262,6 +280,37 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		Area: area, District: district, State: state,
 		CountryCode: countryCode, Region: region, City: city, LocationVisible: locationVisible,
 		ReferralCode: referralCode, IsAdmin: isAdmin, NeedsProfileSetup: needsProfileSetup,
+		ArenaWaitlist: arenaWaitlist, Timezone: timezone,
+	})
+}
+
+type updatePreferencesRequest struct {
+	ArenaWaitlist *bool `json:"arena_waitlist"`
+}
+
+// handleUpdatePreferences updates user-level opt-in preferences (e.g., arena_waitlist).
+func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r.Context())
+
+	var req updatePreferencesRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.ArenaWaitlist == nil {
+		writeError(w, http.StatusBadRequest, "arena_waitlist is required")
+		return
+	}
+
+	if _, err := s.pool.Exec(r.Context(),
+		`UPDATE users SET arena_waitlist = $2, updated_at = now() WHERE id = $1`,
+		userID, *req.ArenaWaitlist); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update preferences")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"arena_waitlist": *req.ArenaWaitlist,
 	})
 }
 

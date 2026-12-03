@@ -7,15 +7,17 @@ import (
 )
 
 type exportProfile struct {
-	Username    string  `json:"username"`
-	DisplayName string  `json:"display_name"`
-	Email       *string `json:"email"`
-	DateOfBirth *string `json:"date_of_birth"`
-	Age         *int    `json:"age"`
-	XP          int     `json:"xp"`
-	Level       int     `json:"level"`
-	HasPassword bool    `json:"has_password"`
-	CreatedAt   string  `json:"created_at"`
+	Username      string  `json:"username"`
+	DisplayName   string  `json:"display_name"`
+	Email         *string `json:"email"`
+	DateOfBirth   *string `json:"date_of_birth"`
+	Age           *int    `json:"age"`
+	XP            int     `json:"xp"`
+	Level         int     `json:"level"`
+	HasPassword   bool    `json:"has_password"`
+	ArenaWaitlist bool    `json:"arena_waitlist"`
+	Timezone      string  `json:"timezone"`
+	CreatedAt     string  `json:"created_at"`
 }
 
 // handleExportData assembles everything the app stores about the caller
@@ -31,9 +33,9 @@ func (s *Server) handleExportData(w http.ResponseWriter, r *http.Request) {
 	var dob *time.Time
 	var createdAt time.Time
 	if err := s.pool.QueryRow(ctx,
-		`SELECT username, display_name, email, date_of_birth, xp, has_password, created_at
+		`SELECT username, display_name, email, date_of_birth, xp, has_password, arena_waitlist, timezone, created_at
 		 FROM users WHERE id = $1`, userID).
-		Scan(&profile.Username, &profile.DisplayName, &email, &dob, &profile.XP, &profile.HasPassword, &createdAt); err != nil {
+		Scan(&profile.Username, &profile.DisplayName, &email, &dob, &profile.XP, &profile.HasPassword, &profile.ArenaWaitlist, &profile.Timezone, &createdAt); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to export data")
 		return
 	}
@@ -167,11 +169,14 @@ func (s *Server) handleExportData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	fitnessProfile, _ := loadUserProfile(ctx, s.pool, userID)
+
 	filename := fmt.Sprintf("aura-export-%s.json", time.Now().Format("2006-01-02"))
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"exported_at":          time.Now().Format(time.RFC3339),
 		"profile":              profile,
+		"fitness_profile":      fitnessProfile,
 		"habits":               habits,
 		"daily_progress":       dailyProgress,
 		"workout_splits":       splits,

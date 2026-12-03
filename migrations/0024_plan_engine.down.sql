@@ -1,0 +1,9 @@
+ALTER TABLE quest_items DROP COLUMN exercise_id;
+ALTER TABLE quest_items DROP COLUMN exercise_name;
+ALTER TABLE quests DROP COLUMN split_day_id;
+ALTER TABLE quests DROP COLUMN kind;
+ALTER TABLE workout_split_days DROP COLUMN weekday;
+ALTER TABLE workout_splits DROP COLUMN last_regenerated_at;
+ALTER TABLE workout_splits DROP COLUMN profile_version;
+ALTER TABLE workout_splits DROP COLUMN is_generated;
+ALTER TABLE exercises DROP COLUMN tags;

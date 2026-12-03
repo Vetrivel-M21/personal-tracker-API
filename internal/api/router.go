@@ -38,6 +38,7 @@ func (s *Server) withAuthExceptPublic(next http.Handler) http.Handler {
 			r.URL.Path == "/privacy" ||
 			r.URL.Path == "/account-deletion" ||
 			r.URL.Path == "/delete-account" ||
+			r.URL.Path == "/api/config/features" ||
 			strings.HasPrefix(r.URL.Path, "/api/auth/") {
 			next.ServeHTTP(w, r)
 			return
@@ -65,6 +66,7 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /api/config/features", s.handleGetFeatureFlags)
 	mux.HandleFunc("GET /privacy-policy", s.handlePrivacyPolicy)
 	mux.HandleFunc("GET /privacy", s.handlePrivacyPolicy)
 	mux.HandleFunc("GET /account-deletion", s.handleAccountDeletion)
@@ -84,6 +86,10 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("GET /api/me", s.handleGetMe)
 	mux.HandleFunc("PATCH /api/me", s.handleUpdateMe)
+	mux.HandleFunc("PUT /api/me/preferences", s.handleUpdatePreferences)
+	mux.HandleFunc("GET /api/me/profile", s.handleGetUserProfile)
+	mux.HandleFunc("PUT /api/me/profile", s.handlePutUserProfile)
+	mux.HandleFunc("POST /api/me/consent", s.handlePostConsent)
 	mux.HandleFunc("DELETE /api/me", s.handleDeleteAccount)
 	mux.HandleFunc("PATCH /api/me/password", s.handleChangePassword)
 	mux.HandleFunc("GET /api/me/stats", s.handleGetMeStats)
@@ -147,17 +153,23 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/workouts/exercise-history/{name}", s.handleGetExerciseHistory)
 	mux.HandleFunc("GET /api/exercises", s.handleListExercises)
 
+	// Personalized Plan Engine
+	mux.HandleFunc("POST /api/plans/generate", s.handleGeneratePlan)
+	mux.HandleFunc("POST /api/plans/accept", s.handleAcceptPlan)
+	mux.HandleFunc("POST /api/plans/regenerate", s.handleRegeneratePlan)
+
 	// Hunter System & Level-up quests
 	mux.HandleFunc("GET /api/quests/today", s.handleGetTodayQuest)
 	mux.HandleFunc("POST /api/quests/{id}/start", s.handleStartQuest)
 	mux.HandleFunc("PUT /api/quests/{id}/progress", s.handleUpdateQuestProgress)
 	mux.HandleFunc("POST /api/quests/{id}/complete", s.handleCompleteQuest)
 	mux.HandleFunc("GET /api/me/system", s.handleGetHunterSystemProfile)
+	mux.HandleFunc("GET /api/levels", s.handleGetLevels)
 
 	// Challenge competition & local leaderboard
-	mux.HandleFunc("POST /api/competition/attempts", s.handleSubmitAttempt)
-	mux.HandleFunc("GET /api/competition/attempts/mine", s.handleListMyAttempts)
-	mux.HandleFunc("GET /api/competition/leaderboard", s.handleGetChallengeLeaderboard)
+	mux.HandleFunc("POST /api/competition/attempts", s.requireCompetitionEnabled(s.handleSubmitAttempt))
+	mux.HandleFunc("GET /api/competition/attempts/mine", s.requireCompetitionEnabled(s.handleListMyAttempts))
+	mux.HandleFunc("GET /api/competition/leaderboard", s.requireCompetitionEnabled(s.handleGetChallengeLeaderboard))
 	mux.HandleFunc("GET /api/locations/suggest", s.handleLocationSuggest)
 
 	// Admin verification of attempts

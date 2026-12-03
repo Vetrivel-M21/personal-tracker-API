@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS user_profiles (
+    user_id varchar(36) PRIMARY KEY,
+    height_cm int NULL,
+    weight_kg decimal(5, 1) NULL,
+    sex varchar(10) NULL,
+    primary_goal varchar(20) NOT NULL DEFAULT 'general',
+    experience varchar(10) NOT NULL DEFAULT 'none',
+    training_weekdays json NULL,
+    session_minutes int NOT NULL DEFAULT 30,
+    equipment varchar(12) NOT NULL DEFAULT 'none',
+    limitations json NULL,
+    health_flags json NULL,
+    clearance_ack tinyint NOT NULL DEFAULT 0,
+    units varchar(8) NOT NULL DEFAULT 'metric',
+    consent_version varchar(20) NULL,
+    consent_at datetime(6) NULL,
+    onboarding_completed_at datetime(6) NULL,
+    created_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    CONSTRAINT fk_user_profiles_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

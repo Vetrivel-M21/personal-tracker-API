@@ -15,7 +15,13 @@ import (
 // place this formula should be implemented -- every handler that returns a
 // level derives it from here, so the frontend never has to guess the curve.
 func levelFromXP(xp int) (level, xpIntoLevel, xpForNextLevel int) {
+	if xp < 0 {
+		xp = 0
+	}
 	level = int(math.Floor(math.Sqrt(float64(xp)/50))) + 1
+	if level > 99 {
+		level = 99
+	}
 	xpForCurrentLevel := (level - 1) * (level - 1) * 50
 	xpForNextLevel = level * level * 50
 	return level, xp - xpForCurrentLevel, xpForNextLevel
@@ -82,11 +88,13 @@ func computeStreakWith(ctx context.Context, db dbExecutor, userID string, consum
 		shields = 0
 	}
 
-	since := time.Now().UTC().AddDate(0, 0, -400)
+	loc := loadUserLocation(ctx, db, userID)
+	localToday := questDateTimeInLocation(time.Now(), loc)
+	since := localToday.AddDate(0, 0, -400)
 	rows, err := db.Query(ctx,
 		`SELECT date FROM daily_progress
 		 WHERE user_id = $1 AND date >= $2 AND JSON_LENGTH(completed_habits) > 0
-		 ORDER BY date DESC`, userID, since)
+		 ORDER BY date DESC`, userID, since.Format("2006-01-02"))
 	if err != nil {
 		return streakStats{}, fmt.Errorf("load progress dates: %w", err)
 	}
@@ -104,8 +112,7 @@ func computeStreakWith(ctx context.Context, db dbExecutor, userID string, consum
 		return streakStats{}, err
 	}
 
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-	cursor := today
+	cursor := localToday
 	if !completed[cursor.Format("2006-01-02")] {
 		cursor = cursor.AddDate(0, 0, -1)
 	}

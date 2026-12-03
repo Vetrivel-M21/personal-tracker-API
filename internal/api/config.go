@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// FeatureFlags controls which optional product capabilities are enabled.
+type FeatureFlags struct {
+	Competition bool `json:"competition"`
+	AICounter   bool `json:"ai_counter"`
+}
+
 // Config holds process configuration loaded from environment variables.
 type Config struct {
 	DatabaseURL    string
@@ -42,6 +48,9 @@ type Config struct {
 	RateLimitSignupPerHour        int
 	RateLimitPasswordResetPerHour int
 	RateLimitWritePerMinute       int
+
+	// Feature flags
+	Features FeatureFlags
 }
 
 func parseEnvInt(key string, def int) int {
@@ -89,6 +98,12 @@ func LoadConfig() (*Config, error) {
 		RateLimitSignupPerHour:        parseEnvInt("RATE_LIMIT_SIGNUP_PER_HOUR", 10),
 		RateLimitPasswordResetPerHour: parseEnvInt("RATE_LIMIT_PASSWORD_RESET_PER_HOUR", 5),
 		RateLimitWritePerMinute:       parseEnvInt("RATE_LIMIT_WRITE_PER_MINUTE", 60),
+	}
+
+	competitionEnabled := parseEnvBool("FEATURE_COMPETITION", false)
+	cfg.Features = FeatureFlags{
+		Competition: competitionEnabled,
+		AICounter:   competitionEnabled,
 	}
 
 	if cfg.DatabaseURL == "" {

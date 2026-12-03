@@ -230,6 +230,18 @@ func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// 3b. Public feature flags config (per IP)
+		if method == http.MethodGet && path == "/api/config/features" {
+			allowed, retryAfter := s.limiter.Allow("features:ip:"+ip, s.limiter.writeLimit, time.Minute)
+			if !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+				writeError(w, http.StatusTooManyRequests, "too many requests, please slow down")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		// 4. General write endpoints (POST, PUT, PATCH, DELETE)
 		if isStateChangingMethod(method) && strings.HasPrefix(path, "/api/") {
 			var limitKey string
