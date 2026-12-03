@@ -29,13 +29,26 @@ type googleIdentity struct {
 // expiry against Google's public keys (idtoken.Validate fetches/caches
 // Google's JWKS internally) and extracts the claims we care about.
 func verifyGoogleIDToken(ctx context.Context, clientID, rawToken string) (googleIdentity, error) {
-	if clientID == "" {
+	if strings.TrimSpace(clientID) == "" {
 		return googleIdentity{}, errGoogleSignInUnavailable
 	}
 
-	payload, err := idtoken.Validate(ctx, rawToken, clientID)
-	if err != nil {
-		return googleIdentity{}, fmt.Errorf("verify google id token: %w", err)
+	var payload *idtoken.Payload
+	var lastErr error
+	for _, cid := range strings.Split(clientID, ",") {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		p, err := idtoken.Validate(ctx, rawToken, cid)
+		if err == nil {
+			payload = p
+			break
+		}
+		lastErr = err
+	}
+	if payload == nil {
+		return googleIdentity{}, fmt.Errorf("verify google id token: %w", lastErr)
 	}
 
 	email, _ := payload.Claims["email"].(string)
