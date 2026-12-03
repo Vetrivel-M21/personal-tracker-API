@@ -26,41 +26,126 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     h1, h2 { color: #ffffff; margin-top: 1.4em; }
     h1 { margin-top: 0; font-size: 1.75rem; }
     h2 { font-size: 1.15rem; }
+    h3 { font-size: 1rem; color: #e8ecf2; margin-top: 1.1em; }
     p, li { color: #c5ccd8; }
     a { color: #5ce1e6; }
+    code { background: #11141a; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }
     .meta { font-size: 0.9rem; color: #8c96a8; margin-bottom: 1.5rem; }
   </style>
 </head>
 <body>
   <main>
-    <h1>Privacy Policy</h1>
-    <div class="meta">Aura Fitness Challenge &bull; Last updated: November 30, 2026</div>
+    <h1>Privacy Policy | Aura Fitness Challenge</h1>
+    <div class="meta">Last updated: 3 December 2026</div>
 
-    <p>Aura Fitness Challenge ("Aura", "we", "our") respects your privacy. This Privacy Policy explains what information the app collects, how it is used, and how you can delete your data.</p>
+    <p>Aura Fitness Challenge ("Aura", "we", "us") is a fitness and personal-progress app with competition, training plans, habits, and a gamified Hunter System. This policy explains what we collect, why, and your choices.</p>
 
-    <h2>1. Information We Collect</h2>
+    <h2>1. Who we are</h2>
+    <p>Aura Fitness Challenge is operated by Armss InfoTech.<br />Contact: <a href="mailto:armssinfotech@gmail.com">armssinfotech@gmail.com</a></p>
+
+    <h2>2. Information we collect</h2>
+
+    <h3>Account information</h3>
+    <p>When you create an account or sign in we collect:</p>
     <ul>
-      <li><strong>Account Information:</strong> Username, email address, display name, and hashed password (or Google Sign-In identifier) used to authenticate your account.</li>
-      <li><strong>Fitness, Habit &amp; Focus Logs:</strong> Habits, workout splits, exercise sets, daily progress, focus sessions, and earned XP/ranks that you choose to record.</li>
-      <li><strong>Optional Location:</strong> Country, region, and city if you choose to set them for regional leaderboards. You can hide your location from leaderboards at any time in your profile settings.</li>
+      <li>Email address and password (password is stored hashed)</li>
+      <li>Display name</li>
+      <li>Optional Google account identifiers if you use Google sign-in</li>
+      <li>Email verification and password-reset codes</li>
+      <li>Date of birth (used for age-related safety rules)</li>
     </ul>
 
-    <h2>2. Camera &amp; On-Device Pose Detection</h2>
-    <p>When you use camera-based workout tracking, pose estimation is processed <strong>locally on your device</strong> using Google ML Kit. Camera frames and video are never recorded, stored, or transmitted to our servers.</p>
-
-    <h2>3. How We Use Your Data</h2>
+    <h3>Profile and location</h3>
+    <p>You may provide:</p>
     <ul>
-      <li>Provide and sync your habits, workouts, streaks, and XP across sessions.</li>
-      <li>Display optional leaderboard rankings if you enable location visibility.</li>
-      <li>Send essential account emails (such as email verification and password reset).</li>
+      <li>Country, region, city, and related location labels</li>
+      <li>Whether your location is visible on regional leaderboards</li>
+      <li>Whether your profile is private</li>
     </ul>
-    <p>We do <strong>not</strong> sell your personal data or share it with third-party advertisers.</p>
+    <p>Location is used for territory/leaderboard ranking (e.g. city or country scope). We do not continuously track your GPS path for runs.</p>
 
-    <h2>4. Data Retention &amp; Deletion</h2>
-    <p>Your data is retained only while your account is active. You can permanently delete your account and all associated data at any time from inside the app (<strong>Profile &rarr; Delete Account</strong>) or by following the instructions on our <a href="/account-deletion">Account Deletion</a> page.</p>
+    <h3>Fitness and progress data</h3>
+    <p>To run the app we store data you create, including:</p>
+    <ul>
+      <li>Habits and daily completion</li>
+      <li>Workout routines, sessions, and set logs (exercise, sets, reps, weight, duration, notes)</li>
+      <li>Training plans generated or accepted for you</li>
+      <li>Daily quests, XP, level, rank, hunter stats, and titles</li>
+      <li>Competition attempts (e.g. max push-ups / pull-ups) and verification status</li>
+      <li>Calisthenics skill progress</li>
+      <li>Focus sessions and todos</li>
+      <li>Limited social actions (e.g. kudos) and referral stats</li>
+    </ul>
 
-    <h2>5. Contact</h2>
-    <p>If you have questions about this policy or your data, contact support via the developer email listed on the Google Play Store listing.</p>
+    <h3>Device permissions</h3>
+    <ul>
+      <li><strong>Camera:</strong> Used only for the on-device AI rep counter (pose detection). Video frames are processed on your device for counting; we do not use the camera for advertising.</li>
+      <li><strong>Network:</strong> Required to sync your account and progress with our servers.</li>
+    </ul>
+
+    <h3>Technical data</h3>
+    <ul>
+      <li>Authentication tokens and session data</li>
+      <li>Basic server logs (e.g. IP address, device/app version) for security and abuse prevention</li>
+      <li>Optional product analytics events (e.g. feature usage) to improve the app</li>
+    </ul>
+
+    <h2>3. How we use your information</h2>
+    <p>We use your data to:</p>
+    <ul>
+      <li>Create and secure your account</li>
+      <li>Sync progress across devices</li>
+      <li>Generate and manage training plans and daily quests</li>
+      <li>Run leaderboards and competition features (respecting your privacy settings)</li>
+      <li>Provide hunter rank, XP, stats, and titles</li>
+      <li>Prevent fraud, abuse, and under-age misuse</li>
+      <li>Improve the product</li>
+      <li>Respond to support and legal requests</li>
+    </ul>
+
+    <h2>4. Sharing</h2>
+    <p>We do <strong>not</strong> sell your personal data.</p>
+    <p>We may share data only with:</p>
+    <ul>
+      <li>Infrastructure providers that host our API and database (under contract, only to run the service)</li>
+      <li>Google, if you choose Google sign-in</li>
+      <li>Authorities when required by law</li>
+    </ul>
+    <p>Leaderboards and community features may show limited public profile information (e.g. display name, rank, verified scores) according to the privacy settings you choose (<code>profile_private</code>, <code>location_visible</code>).</p>
+
+    <h2>5. What we do not do</h2>
+    <ul>
+      <li>We do not sell personal data</li>
+      <li>We do not use your fitness logs for third-party advertising</li>
+      <li>We do not read Apple Health / HealthKit or Google Fit as a core data source (unless you later enable an explicit integration we clearly disclose)</li>
+      <li>We do not require access to your contacts or calendar</li>
+    </ul>
+
+    <h2>6. Retention and deletion</h2>
+    <ul>
+      <li>Account and synced data are kept while your account is active</li>
+      <li>You can permanently delete your account in the app (or by emailing us or visiting our <a href="/account-deletion">Account Deletion</a> page). We process deletion requests within 30 days</li>
+      <li>You can export your data via the in-app export feature where available (<code>/api/me/export</code>)</li>
+      <li>Backups and security logs may be retained for a limited period after deletion</li>
+    </ul>
+
+    <h2>7. Children&rsquo;s privacy</h2>
+    <p>Aura is not directed at children under 13 (or the minimum age in your country). We use date of birth and related checks to apply age-appropriate limits. If you believe a child has created an account, contact us and we will delete it.</p>
+
+    <h2>8. Security</h2>
+    <p>We use industry-standard measures including hashed passwords, authenticated API access, and HTTPS. No method of transmission or storage is 100% secure.</p>
+
+    <h2>9. Your rights</h2>
+    <p>Depending on where you live, you may have rights to access, correct, export, or delete your data, and to object to or restrict certain processing. Contact us to exercise these rights.</p>
+
+    <h2>10. International transfers</h2>
+    <p>Your data may be processed on servers in India. By using Aura you understand that your information may be transferred to and stored in those locations.</p>
+
+    <h2>11. Changes</h2>
+    <p>We may update this policy. We will change the &ldquo;Last updated&rdquo; date and, for material changes, provide additional notice in the app or by email when appropriate.</p>
+
+    <h2>12. Contact</h2>
+    <p>Questions or requests: <a href="mailto:armssinfotech@gmail.com">armssinfotech@gmail.com</a></p>
   </main>
 </body>
 </html>
@@ -102,7 +187,7 @@ const accountDeletionHTML = `<!DOCTYPE html>
     </div>
 
     <h2>Option 2: Request Deletion Without the App</h2>
-    <p>If you no longer have the app installed, email our support address listed on the Google Play Store store page from your registered email address with the subject <strong>"Delete Aura Account"</strong> and your username. Requests are processed within 7 days.</p>
+    <p>If you no longer have the app installed, email <a href="mailto:armssinfotech@gmail.com">armssinfotech@gmail.com</a> from your registered email address with the subject <strong>"Delete Aura Account"</strong> and your username. Requests are processed within 30 days.</p>
 
     <h2>What Data Is Deleted</h2>
     <ul>
