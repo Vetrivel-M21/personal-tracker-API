@@ -525,10 +525,18 @@ func persistGeneratedPlan(ctx context.Context, tx *Tx, userID string, plan Gener
 				n := ex.Notes
 				notesParam = &n
 			}
+			var exIDParam *string
+			if ex.ExerciseID != "" {
+				var exists bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM exercises WHERE id = $1)`, ex.ExerciseID).Scan(&exists); err == nil && exists {
+					idCopy := ex.ExerciseID
+					exIDParam = &idCopy
+				}
+			}
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO workout_split_exercises (id, split_day_id, exercise_order, exercise_name, target_sets, target_reps, notes, exercise_id)
 				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-				exRowID, dayID, exIdx+1, ex.ExerciseName, ex.TargetSets, ex.TargetReps, notesParam, ex.ExerciseID); err != nil {
+				exRowID, dayID, exIdx+1, ex.ExerciseName, ex.TargetSets, ex.TargetReps, notesParam, exIDParam); err != nil {
 				return "", err
 			}
 		}
