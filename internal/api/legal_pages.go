@@ -36,12 +36,12 @@ const privacyPolicyHTML = `<!DOCTYPE html>
 <body>
   <main>
     <h1>Privacy Policy | Aura Fitness Challenge</h1>
-    <div class="meta">Last updated: 3 December 2026</div>
+    <div class="meta">Last updated: 5 December 2026</div>
 
     <p>Aura Fitness Challenge ("Aura", "we", "us") is a fitness and personal-progress app with competition, training plans, habits, and a gamified Hunter System. This policy explains what we collect, why, and your choices.</p>
 
     <h2>1. Who we are</h2>
-    <p>Aura Fitness Challenge is operated by Armss InfoTech.<br />Contact: <a href="mailto:armssinfotech@gmail.com">armssinfotech@gmail.com</a></p>
+    <p>Aura Fitness Challenge is operated by Armss InfoTech.<br />Contact: <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a></p>
 
     <h2>2. Information we collect</h2>
 
@@ -145,7 +145,7 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     <p>We may update this policy. We will change the &ldquo;Last updated&rdquo; date and, for material changes, provide additional notice in the app or by email when appropriate.</p>
 
     <h2>12. Contact</h2>
-    <p>Questions or requests: <a href="mailto:armssinfotech@gmail.com">armssinfotech@gmail.com</a></p>
+    <p>Questions or requests: <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a></p>
   </main>
 </body>
 </html>
@@ -180,14 +180,14 @@ const accountDeletionHTML = `<!DOCTYPE html>
     <div class="box">
       <ol>
         <li>Open <strong>Aura Fitness Challenge</strong> and sign in.</li>
-        <li>Go to the <strong>Profile / Settings</strong> tab.</li>
+        <li>Go to <strong>Me &rarr; Profile &amp; Account</strong>.</li>
         <li>Tap <strong>Delete Account</strong> and confirm your password (or type <code>DELETE</code> for Google Sign-In accounts).</li>
       </ol>
       <p>Your account and all linked records are deleted immediately via <code>DELETE /api/me</code>.</p>
     </div>
 
     <h2>Option 2: Request Deletion Without the App</h2>
-    <p>If you no longer have the app installed, email <a href="mailto:armssinfotech@gmail.com">armssinfotech@gmail.com</a> from your registered email address with the subject <strong>"Delete Aura Account"</strong> and your username. Requests are processed within 30 days.</p>
+    <p>If you no longer have the app installed, email <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a> from your registered email address with the subject <strong>"Delete Aura Account"</strong> and your username. Requests are processed within 30 days.</p>
 
     <h2>What Data Is Deleted</h2>
     <ul>
