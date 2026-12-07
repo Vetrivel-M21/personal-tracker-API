@@ -108,7 +108,9 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !s.cfg.DevAutoVerify && (s.cfg.SMTPHost == "" || s.cfg.SMTPFrom == "") {
+	hasSMTP := s.cfg.SMTPHost != "" && s.cfg.SMTPFrom != ""
+	hasBird := s.cfg.BirdAPIKey != "" && (s.cfg.BirdFromEmail != "" || s.cfg.SMTPFrom != "")
+	if !s.cfg.DevAutoVerify && !hasSMTP && !hasBird {
 		writeError(w, http.StatusInternalServerError, "email verification is not configured on this server")
 		return
 	}
