@@ -18,17 +18,12 @@ func TestAscensionTierBoundariesAndCap99(t *testing.T) {
 		{39, "B", "Elite"},
 		{40, "A", "Champion"},
 		{49, "A", "Champion"},
-		{50, "S", "Paragon"},
-		{59, "S", "Paragon"},
-		{60, "SS", "Titan"},
-		{69, "SS", "Titan"},
-		{70, "SSS", "Legend"},
-		{79, "SSS", "Legend"},
-		{80, "Apex", "Apex"},
-		{89, "Apex", "Apex"},
-		{90, "Mythic", "Mythic"},
-		{98, "Mythic", "Mythic"},
-		{99, "Ascended", "Ascended"},
+		{50, "S", "S-Rank Hunter"},
+		{69, "S", "S-Rank Hunter"},
+		{70, "National", "National Level"},
+		{89, "National", "National Level"},
+		{90, "Monarch", "Shadow Monarch"},
+		{99, "Monarch", "Shadow Monarch"},
 	}
 
 	for _, tc := range cases {

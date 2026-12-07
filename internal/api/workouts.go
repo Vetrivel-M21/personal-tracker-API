@@ -1341,6 +1341,15 @@ type sessionResponse struct {
 	NextDayID       *string              `json:"next_day_id,omitempty"`
 	NewPRs          []PRRecord           `json:"new_prs,omitempty"`
 	Sets            []sessionSetResponse `json:"sets"`
+	XPGained        int                  `json:"xp_gained,omitempty"`
+	XP              int                  `json:"xp,omitempty"`
+	Level           int                  `json:"level,omitempty"`
+	XPIntoLevel     int                  `json:"xp_into_level,omitempty"`
+	XPForNextLevel  int                  `json:"xp_for_next_level,omitempty"`
+	OldLevel        int                  `json:"old_level,omitempty"`
+	NewLevel        int                  `json:"new_level,omitempty"`
+	OldRank         string               `json:"old_rank,omitempty"`
+	NewRank         string               `json:"new_rank,omitempty"`
 }
 
 func (s *Server) handleLogWorkoutSession(w http.ResponseWriter, r *http.Request) {
@@ -1573,6 +1582,73 @@ func (s *Server) handleLogWorkoutSession(w http.ResponseWriter, r *http.Request)
 		}
 		resp = loaded
 		resp.NewPRs = prRecords
+
+		// Award direct workout session XP + PR bonus (capped at 100 XP/day from workouts)
+		loc := loadUserLocation(r.Context(), tx, userID)
+		localTodayStart := questDateTimeInLocation(time.Now(), loc).UTC()
+		var preXP int
+		if err := tx.QueryRow(r.Context(), `SELECT xp FROM users WHERE id = $1`, userID).Scan(&preXP); err != nil {
+			return err
+		}
+		oldLevel, _, _ := levelFromXP(preXP)
+		oldRank := hunterRankFromLevel(oldLevel)
+
+		var todayWorkoutXP int
+		_ = tx.QueryRow(r.Context(),
+			`SELECT COALESCE(SUM(amount), 0) FROM xp_events
+			 WHERE user_id = $1 AND source = 'workout' AND created_at >= $2`,
+			userID, localTodayStart).Scan(&todayWorkoutXP)
+
+		setBonus := len(req.Sets) * 3
+		if setBonus > 40 {
+			setBonus = 40
+		}
+		prBonus := len(prRecords) * 15
+		if prBonus > 30 {
+			prBonus = 30
+		}
+		xpAwarded := 20 + setBonus + prBonus
+		const dailyWorkoutXPCap = 100
+		if remaining := dailyWorkoutXPCap - todayWorkoutXP; remaining <= 0 {
+			xpAwarded = 0
+		} else if xpAwarded > remaining {
+			xpAwarded = remaining
+		}
+
+		if xpAwarded > 0 {
+			evID := uuid.New().String()
+			if _, err := tx.Exec(r.Context(),
+				`INSERT INTO xp_events (id, user_id, amount, source, source_id) VALUES ($1,$2,$3,'workout',$4)`,
+				evID, userID, xpAwarded, sessionID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(),
+				`UPDATE users SET xp = xp + $2, updated_at = now() WHERE id = $1`,
+				userID, xpAwarded); err != nil {
+				return err
+			}
+			if todayWorkoutXP == 0 {
+				_, _ = ensureUserStats(r.Context(), tx, userID)
+				_, _ = tx.Exec(r.Context(),
+					`UPDATE user_stats SET str_stat = str_stat + 1, updated_at = now() WHERE user_id = $1`,
+					userID)
+			}
+		}
+
+		var postXP int
+		if err := tx.QueryRow(r.Context(), `SELECT xp FROM users WHERE id = $1`, userID).Scan(&postXP); err != nil {
+			return err
+		}
+		newLevel, xpInto, xpForNext := levelFromXP(postXP)
+		resp.XPGained = xpAwarded
+		resp.XP = postXP
+		resp.Level = newLevel
+		resp.XPIntoLevel = xpInto
+		resp.XPForNextLevel = xpForNext
+		resp.OldLevel = oldLevel
+		resp.NewLevel = newLevel
+		resp.OldRank = oldRank
+		resp.NewRank = hunterRankFromLevel(newLevel)
 
 		if req.SplitID != nil {
 			spDetail, err := loadSplitDetail(r.Context(), tx, *req.SplitID)

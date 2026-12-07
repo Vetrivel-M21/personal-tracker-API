@@ -19,7 +19,7 @@ const privacyPolicyHTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Privacy Policy — Aura Fitness Challenge</title>
+  <title>Privacy Policy — E-Ranker</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1115; color: #e8ecf2; margin: 0; padding: 24px 16px; line-height: 1.65; }
     main { max-width: 760px; margin: 0 auto; background: #171a21; border: 1px solid #262b36; border-radius: 12px; padding: 28px; }
@@ -35,13 +35,13 @@ const privacyPolicyHTML = `<!DOCTYPE html>
 </head>
 <body>
   <main>
-    <h1>Privacy Policy | Aura Fitness Challenge</h1>
-    <div class="meta">Last updated: 5 December 2026</div>
+    <h1>Privacy Policy | E-Ranker</h1>
+    <div class="meta">Last updated: 7 December 2026</div>
 
-    <p>Aura Fitness Challenge ("Aura", "we", "us") is a fitness and personal-progress app with competition, training plans, habits, and a gamified Hunter System. This policy explains what we collect, why, and your choices.</p>
+    <p>E-Ranker ("we", "us") is a daily habit, workout, and RPG progression app with training plans, habits, daily condition tracking, and a gamified Hunter System. This policy explains what we collect, why, and your choices.</p>
 
     <h2>1. Who we are</h2>
-    <p>Aura Fitness Challenge is operated by Armss InfoTech.<br />Contact: <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a></p>
+    <p>E-Ranker is operated by Armss InfoTech.<br />Contact: <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a></p>
 
     <h2>2. Information we collect</h2>
 
@@ -67,7 +67,7 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     <h3>Fitness and progress data</h3>
     <p>To run the app we store data you create, including:</p>
     <ul>
-      <li>Habits and daily completion</li>
+      <li>Habits and daily completion logs (including mood, energy, sleep quality, weight, and notes if logged)</li>
       <li>Workout routines, sessions, and set logs (exercise, sets, reps, weight, duration, notes)</li>
       <li>Training plans generated or accepted for you</li>
       <li>Daily quests, XP, level, rank, hunter stats, and titles</li>
@@ -130,7 +130,7 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     </ul>
 
     <h2>7. Children&rsquo;s privacy</h2>
-    <p>Aura is not directed at children under 13 (or the minimum age in your country). We use date of birth and related checks to apply age-appropriate limits. If you believe a child has created an account, contact us and we will delete it.</p>
+    <p>E-Ranker is not directed at children under 13 (or the minimum age in your country). We use date of birth and related checks to apply age-appropriate limits. If you believe a child has created an account, contact us and we will delete it.</p>
 
     <h2>8. Security</h2>
     <p>We use industry-standard measures including hashed passwords, authenticated API access, and HTTPS. No method of transmission or storage is 100% secure.</p>
@@ -139,7 +139,7 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     <p>Depending on where you live, you may have rights to access, correct, export, or delete your data, and to object to or restrict certain processing. Contact us to exercise these rights.</p>
 
     <h2>10. International transfers</h2>
-    <p>Your data may be processed on servers in India. By using Aura you understand that your information may be transferred to and stored in those locations.</p>
+    <p>Your data may be processed on servers in India. By using E-Ranker you understand that your information may be transferred to and stored in those locations.</p>
 
     <h2>11. Changes</h2>
     <p>We may update this policy. We will change the &ldquo;Last updated&rdquo; date and, for material changes, provide additional notice in the app or by email when appropriate.</p>
@@ -156,7 +156,7 @@ const accountDeletionHTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Account &amp; Data Deletion — Aura Fitness Challenge</title>
+  <title>Account &amp; Data Deletion — E-Ranker</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1115; color: #e8ecf2; margin: 0; padding: 24px 16px; line-height: 1.65; }
     main { max-width: 760px; margin: 0 auto; background: #171a21; border: 1px solid #262b36; border-radius: 12px; padding: 28px; }
@@ -172,14 +172,14 @@ const accountDeletionHTML = `<!DOCTYPE html>
 <body>
   <main>
     <h1>Account &amp; Data Deletion</h1>
-    <div class="meta">Aura Fitness Challenge &bull; Permanent Account Removal</div>
+    <div class="meta">E-Ranker &bull; Permanent Account Removal</div>
 
-    <p>You can permanently delete your Aura Fitness Challenge account and all associated personal data at any time.</p>
+    <p>You can permanently delete your E-Ranker account and all associated personal data at any time.</p>
 
     <h2>Option 1: Delete Directly in the App (Immediate)</h2>
     <div class="box">
       <ol>
-        <li>Open <strong>Aura Fitness Challenge</strong> and sign in.</li>
+        <li>Open <strong>E-Ranker</strong> and sign in.</li>
         <li>Go to <strong>Me &rarr; Profile &amp; Account</strong>.</li>
         <li>Tap <strong>Delete Account</strong> and confirm your password (or type <code>DELETE</code> for Google Sign-In accounts).</li>
       </ol>
@@ -187,7 +187,7 @@ const accountDeletionHTML = `<!DOCTYPE html>
     </div>
 
     <h2>Option 2: Request Deletion Without the App</h2>
-    <p>If you no longer have the app installed, email <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a> from your registered email address with the subject <strong>"Delete Aura Account"</strong> and your username. Requests are processed within 30 days.</p>
+    <p>If you no longer have the app installed, email <a href="mailto:armssinfotect@gmail.com">armssinfotect@gmail.com</a> from your registered email address with the subject <strong>"Delete E-Ranker Account"</strong> and your username. Requests are processed within 30 days.</p>
 
     <h2>What Data Is Deleted</h2>
     <ul>

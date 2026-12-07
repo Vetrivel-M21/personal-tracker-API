@@ -561,6 +561,10 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 		Suspicious     bool          `json:"suspicious"`
 		Stats          HunterStats   `json:"stats"`
 		UnlockedTitles []string      `json:"unlocked_titles"`
+		OldLevel       int           `json:"old_level"`
+		NewLevel       int           `json:"new_level"`
+		OldRank        string        `json:"old_rank"`
+		NewRank        string        `json:"new_rank"`
 	}
 
 	err := withTx(r.Context(), s.pool, func(tx *Tx) error {
@@ -661,6 +665,11 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 
+		var preXP int
+		_ = tx.QueryRow(r.Context(), `SELECT xp FROM users WHERE id = $1`, userID).Scan(&preXP)
+		oldLevel, _, _ := levelFromXP(preXP)
+		oldRank := hunterRankFromLevel(oldLevel)
+
 		// Award XP
 		if xpAwarded > 0 {
 			eventID := uuid.New().String()
@@ -723,13 +732,19 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 		level, _, _ := levelFromXP(currentXP)
 
 		if level >= 10 {
-			unlockTitle("E-Rank Initiate")
+			unlockTitle("D-Rank Initiate")
 		}
-		if level >= 25 {
-			unlockTitle("Vanguard")
+		if level >= 20 {
+			unlockTitle("C-Rank Vanguard")
 		}
 		if level >= 50 {
-			unlockTitle("Paragon")
+			unlockTitle("S-Rank Hunter")
+		}
+		if level >= 70 {
+			unlockTitle("National Level Hunter")
+		}
+		if level >= 90 {
+			unlockTitle("Shadow Monarch")
 		}
 
 		updatedQuest, err := loadQuestDetail(r.Context(), tx, questID)
@@ -742,6 +757,10 @@ func (s *Server) handleCompleteQuest(w http.ResponseWriter, r *http.Request) {
 		resp.Suspicious = suspicious
 		resp.Stats = stats
 		resp.UnlockedTitles = unlocked
+		resp.OldLevel = oldLevel
+		resp.NewLevel = level
+		resp.OldRank = oldRank
+		resp.NewRank = hunterRankFromLevel(level)
 		return nil
 	})
 	if errors.Is(err, errNotFound) {

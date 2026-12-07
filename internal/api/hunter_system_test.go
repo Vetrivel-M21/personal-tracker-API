@@ -21,11 +21,11 @@ func TestHunterRankProgression(t *testing.T) {
 		{40, "A"},
 		{49, "A"},
 		{50, "S"},
-		{60, "SS"},
-		{70, "SSS"},
-		{80, "Apex"},
-		{90, "Mythic"},
-		{99, "Ascended"},
+		{69, "S"},
+		{70, "National"},
+		{89, "National"},
+		{90, "Monarch"},
+		{99, "Monarch"},
 	}
 
 	for _, tc := range cases {

@@ -25,17 +25,14 @@ type AscensionLevelNode struct {
 }
 
 var ascensionTiers = []AscensionTier{
-	{From: 1, To: 9, Rank: "E", Name: "Awakening", Color: "#22D3EE", RewardTitle: "Awakened"},
-	{From: 10, To: 19, Rank: "D", Name: "Initiate", Color: "#34D399", RewardTitle: "E-Rank Initiate"},
-	{From: 20, To: 29, Rank: "C", Name: "Vanguard", Color: "#60A5FA", RewardTitle: "Vanguard"},
-	{From: 30, To: 39, Rank: "B", Name: "Elite", Color: "#A78BFA", RewardTitle: "Elite"},
-	{From: 40, To: 49, Rank: "A", Name: "Champion", Color: "#F472B6", RewardTitle: "Champion"},
-	{From: 50, To: 59, Rank: "S", Name: "Paragon", Color: "#FBBF24", RewardTitle: "Paragon"},
-	{From: 60, To: 69, Rank: "SS", Name: "Titan", Color: "#FB923C", RewardTitle: "Titan"},
-	{From: 70, To: 79, Rank: "SSS", Name: "Legend", Color: "#F87171", RewardTitle: "Legend"},
-	{From: 80, To: 89, Rank: "Apex", Name: "Apex", Color: "#C084FC", RewardTitle: "Apex"},
-	{From: 90, To: 98, Rank: "Mythic", Name: "Mythic", Color: "#38BDF8", RewardTitle: "Mythic"},
-	{From: 99, To: 99, Rank: "Ascended", Name: "Ascended", Color: "#FDE047", RewardTitle: "Ascended"},
+	{From: 1, To: 9, Rank: "E", Name: "Awakening", Color: "#7E8DA6", RewardTitle: "Awakened"},
+	{From: 10, To: 19, Rank: "D", Name: "Initiate", Color: "#0EA5E9", RewardTitle: "D-Rank Initiate"},
+	{From: 20, To: 29, Rank: "C", Name: "Vanguard", Color: "#10B981", RewardTitle: "C-Rank Vanguard"},
+	{From: 30, To: 39, Rank: "B", Name: "Elite", Color: "#F59E0B", RewardTitle: "B-Rank Elite"},
+	{From: 40, To: 49, Rank: "A", Name: "Champion", Color: "#A855F7", RewardTitle: "A-Rank Champion"},
+	{From: 50, To: 69, Rank: "S", Name: "S-Rank Hunter", Color: "#22D3EE", RewardTitle: "S-Rank Hunter"},
+	{From: 70, To: 89, Rank: "National", Name: "National Level", Color: "#F97316", RewardTitle: "National Level Hunter"},
+	{From: 90, To: 99, Rank: "Monarch", Name: "Shadow Monarch", Color: "#C084FC", RewardTitle: "Shadow Monarch"},
 }
 
 func tierForLevel(level int) AscensionTier {
