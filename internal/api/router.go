@@ -11,6 +11,7 @@ type Server struct {
 	cfg     *Config
 	pool    *DB
 	limiter *RateLimiter
+	fcmMgr  *fcmClientManager
 }
 
 // NewServer constructs a Server ready to build routes from.
@@ -19,6 +20,7 @@ func NewServer(cfg *Config, pool *DB) *Server {
 		cfg:     cfg,
 		pool:    pool,
 		limiter: NewRateLimiter(cfg),
+		fcmMgr:  &fcmClientManager{},
 	}
 }
 
@@ -94,6 +96,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /api/me/password", s.handleChangePassword)
 	mux.HandleFunc("GET /api/me/stats", s.handleGetMeStats)
 	mux.HandleFunc("GET /api/me/export", s.handleExportData)
+	mux.HandleFunc("PUT /api/me/notifications/token", s.handleUpsertDeviceToken)
+	mux.HandleFunc("DELETE /api/me/notifications/token", s.handleDeleteDeviceToken)
+	mux.HandleFunc("GET /api/me/notifications/preferences", s.handleGetNotificationPreferences)
+	mux.HandleFunc("PUT /api/me/notifications/preferences", s.handlePutNotificationPreferences)
+	mux.HandleFunc("POST /api/me/notifications/test", s.handleTestNotification)
 
 	mux.HandleFunc("POST /api/focus-sessions", s.handleLogFocusSession)
 	mux.HandleFunc("GET /api/focus-sessions", s.handleListFocusSessions)

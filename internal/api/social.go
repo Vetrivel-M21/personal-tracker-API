@@ -259,5 +259,9 @@ func (s *Server) handleGiveKudos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var senderName string
+	_ = s.pool.QueryRow(r.Context(), `SELECT display_name FROM users WHERE id = $1`, callerID).Scan(&senderName)
+	go s.NotifyKudos(targetID, senderName)
+
 	writeJSON(w, http.StatusCreated, map[string]any{"kudos_count": kudosCount})
 }

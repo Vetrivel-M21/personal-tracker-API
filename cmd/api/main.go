@@ -48,6 +48,7 @@ func main() {
 	}
 
 	go runSessionCleanupTicker(ctx, server)
+	go runNotificationTicker(ctx, server)
 
 	go func() {
 		log.Printf("listening on :%s", cfg.Port)
@@ -111,6 +112,22 @@ func runSessionCleanupTicker(ctx context.Context, s *api.Server) {
 			return
 		case <-ticker.C:
 			purge()
+		}
+	}
+}
+
+func runNotificationTicker(ctx context.Context, s *api.Server) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.RunNotificationCycle(ctx); err != nil {
+				log.Printf("notification cycle: %v", err)
+			}
 		}
 	}
 }

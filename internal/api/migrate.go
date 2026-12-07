@@ -69,5 +69,39 @@ func RunMigrations(databaseURL string) error {
 		return fmt.Errorf("run mysql migrations: %w", err)
 	}
 
+	if err := ensurePlayStoreReviewerPassword(db); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+const (
+	playStoreReviewerUserID   = "00000000-0000-4000-8000-000000000099"
+	playStoreReviewerPassword = "ERankerReview2026!"
+)
+
+func ensurePlayStoreReviewerPassword(db *sql.DB) error {
+	var currentHash string
+	err := db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, playStoreReviewerUserID).Scan(&currentHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check reviewer password hash: %w", err)
+	}
+	if currentHash != "__PENDING_BCRYPT_ON_BOOT__" {
+		return nil
+	}
+	hashed, err := hashPassword(playStoreReviewerPassword)
+	if err != nil {
+		return fmt.Errorf("hash reviewer password: %w", err)
+	}
+	if _, err := db.Exec(
+		`UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = '__PENDING_BCRYPT_ON_BOOT__'`,
+		hashed, playStoreReviewerUserID,
+	); err != nil {
+		return fmt.Errorf("update reviewer password: %w", err)
+	}
 	return nil
 }

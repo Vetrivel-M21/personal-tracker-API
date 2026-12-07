@@ -39,6 +39,11 @@ type Config struct {
 	BirdFromEmail string
 	BirdFromName  string
 
+	// Firebase Cloud Messaging (HTTP v1)
+	FirebaseProjectID       string
+	FirebaseCredentialsFile string
+	FirebaseCredentialsJSON string
+
 	// Dev convenience: auto-verify new accounts without SMTP (restricted to local dev)
 	DevAutoVerify bool
 
@@ -88,10 +93,13 @@ func LoadConfig() (*Config, error) {
 		SMTPUsername:   os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:   os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:       os.Getenv("SMTP_FROM"),
-		BirdAPIKey:     os.Getenv("BIRD_API_KEY"),
-		BirdAPIURL:     os.Getenv("BIRD_API_URL"),
-		BirdFromEmail:  os.Getenv("BIRD_FROM_EMAIL"),
-		BirdFromName:   os.Getenv("BIRD_FROM_NAME"),
+		BirdAPIKey:              os.Getenv("BIRD_API_KEY"),
+		BirdAPIURL:              os.Getenv("BIRD_API_URL"),
+		BirdFromEmail:           os.Getenv("BIRD_FROM_EMAIL"),
+		BirdFromName:            os.Getenv("BIRD_FROM_NAME"),
+		FirebaseProjectID:       os.Getenv("FIREBASE_PROJECT_ID"),
+		FirebaseCredentialsFile: os.Getenv("FIREBASE_CREDENTIALS_FILE"),
+		FirebaseCredentialsJSON: os.Getenv("FIREBASE_CREDENTIALS_JSON"),
 
 		RateLimitEnabled:              parseEnvBool("RATE_LIMIT_ENABLED", true),
 		RateLimitLoginPerMinute:       parseEnvInt("RATE_LIMIT_LOGIN_PER_MINUTE", 10),
@@ -123,6 +131,9 @@ func LoadConfig() (*Config, error) {
 	}
 	if cfg.BirdFromName == "" {
 		cfg.BirdFromName = "aurafit"
+	}
+	if cfg.FirebaseProjectID == "" {
+		cfg.FirebaseProjectID = "e-ranker"
 	}
 
 	cfg.DevAutoVerify = parseEnvBool("DEV_AUTO_VERIFY", false)
