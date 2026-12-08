@@ -615,7 +615,7 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 	// 3. Evening Habit Sweep
 	if prefs.HabitReminderEnabled {
 		if targetMin, ok := parseHHMMMinutes(prefs.HabitReminderTime); ok && isScheduledMinuteWindow(nowMin, targetMin, 15) {
-			remaining := s.countRemainingHabitsForDate(ctx, userID, localDate, isoWeekday)
+			remaining := s.countRemainingHabitsForDate(ctx, userID, localDate, nowLocal.Weekday())
 			if remaining > 0 && s.tryRecordNotificationDelivery(ctx, userID, "habit_sweep", localDate) {
 				_, _ = s.sendPushToUser(
 					ctx,
@@ -656,7 +656,7 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 	}
 }
 
-func (s *Server) countRemainingHabitsForDate(ctx context.Context, userID, localDate string, isoWeekday int) int {
+func (s *Server) countRemainingHabitsForDate(ctx context.Context, userID, localDate string, weekday time.Weekday) int {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, schedule FROM habits WHERE user_id = $1 AND archived_at IS NULL`, userID)
 	if err != nil {
@@ -665,9 +665,9 @@ func (s *Server) countRemainingHabitsForDate(ctx context.Context, userID, localD
 	var scheduledIDs []string
 	for rows.Next() {
 		var id string
-		var schedule int
+		var schedule int16
 		if scanErr := rows.Scan(&id, &schedule); scanErr == nil {
-			if isHabitScheduledForWeekday(schedule, isoWeekday) {
+			if isHabitScheduledForWeekday(schedule, weekday) {
 				scheduledIDs = append(scheduledIDs, id)
 			}
 		}
