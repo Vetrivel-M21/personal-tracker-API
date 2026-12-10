@@ -286,6 +286,11 @@ func (s *Server) handlePutNotificationPreferences(w http.ResponseWriter, r *http
 		return nil
 	}
 
+	prevMorning := prefs.MorningWakeupTime
+	prevWorkout := prefs.WorkoutReminderTime
+	prevHabit := prefs.HabitReminderTime
+	prevStreak := prefs.StreakAlertTime
+
 	if req.PushEnabled != nil {
 		prefs.PushEnabled = *req.PushEnabled
 	}
@@ -358,6 +363,26 @@ func (s *Server) handlePutNotificationPreferences(w http.ResponseWriter, r *http
 	); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save notification preferences")
 		return
+	}
+
+	var resetTypes []string
+	if prefs.MorningWakeupTime != prevMorning {
+		resetTypes = append(resetTypes, "morning_wakeup")
+	}
+	if prefs.WorkoutReminderTime != prevWorkout {
+		resetTypes = append(resetTypes, "workout_session")
+	}
+	if prefs.HabitReminderTime != prevHabit {
+		resetTypes = append(resetTypes, "habit_sweep")
+	}
+	if prefs.StreakAlertTime != prevStreak {
+		resetTypes = append(resetTypes, "streak_risk")
+	}
+	for _, nt := range resetTypes {
+		_, _ = s.pool.Exec(r.Context(),
+			`DELETE FROM notification_deliveries WHERE user_id = $1 AND notif_type = $2 AND local_date >= DATE_SUB(CURDATE(), INTERVAL 1 DAY)`,
+			userID, nt,
+		)
 	}
 
 	writeJSON(w, http.StatusOK, prefs)
@@ -593,7 +618,8 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 	}
 
 	// 2. Scheduled Workout Session Reminder (only on configured training weekdays & if not logged today)
-	if prefs.WorkoutReminderEnabled && containsInt(trainingWeekdays, isoWeekday) {
+	workoutDayActive := len(trainingWeekdays) == 0 || containsInt(trainingWeekdays, isoWeekday)
+	if prefs.WorkoutReminderEnabled && workoutDayActive {
 		if targetMin, ok := parseHHMMMinutes(prefs.WorkoutReminderTime); ok && isScheduledMinuteWindow(nowMin, targetMin, 15) {
 			var loggedCount int
 			_ = s.pool.QueryRow(ctx,

@@ -117,7 +117,7 @@ func runSessionCleanupTicker(ctx context.Context, s *api.Server) {
 }
 
 func runNotificationTicker(ctx context.Context, s *api.Server) {
-	ticker := time.NewTicker(5 * time.Minute)
+	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 
 	for {
