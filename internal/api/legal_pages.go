@@ -68,6 +68,7 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     <p>To run the app we store data you create, including:</p>
     <ul>
       <li>Habits and daily completion logs (including mood, energy, sleep quality, weight, and notes if logged)</li>
+      <li>Daily step count, active minutes, estimated distance, and activity goals (when step tracking is enabled)</li>
       <li>Workout routines, sessions, and set logs (exercise, sets, reps, weight, duration, notes)</li>
       <li>Training plans generated or accepted for you</li>
       <li>Daily quests, XP, level, rank, hunter stats, and titles</li>

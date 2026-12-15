@@ -609,8 +609,8 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 				_, _ = s.sendPushToUser(
 					ctx,
 					userID,
-					"SYSTEM ONLINE",
-					"Your daily trials and habits are ready. Claim your EXP today.",
+					"☀️ Good Morning, Hunter",
+					"A fresh day awaits—your daily quests, steps, and habits are ready whenever you are.",
 					map[string]string{"type": "morning_wakeup", "route": "home"},
 				)
 			}
@@ -630,8 +630,8 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 				_, _ = s.sendPushToUser(
 					ctx,
 					userID,
-					"TRAINING SESSION SCHEDULED",
-					"Today's split session awaits. Complete it to earn Strength EXP.",
+					"💪 Time to Train, Hunter",
+					"Today's workout split is ready. Show up, log your sets, and earn Strength EXP.",
 					map[string]string{"type": "workout_session", "route": "workout"},
 				)
 			}
@@ -646,8 +646,8 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 				_, _ = s.sendPushToUser(
 					ctx,
 					userID,
-					"DAILY PROTOCOLS PENDING",
-					fmt.Sprintf("%d scheduled protocol(s) remain today.", remaining),
+					"✨ Evening Check-In",
+					fmt.Sprintf("Almost there—%d daily habit(s) still open to wrap up today strong.", remaining),
 					map[string]string{"type": "habit_sweep", "route": "habits"},
 				)
 			}
@@ -672,8 +672,8 @@ func (s *Server) evaluateUserNotifications(ctx context.Context, userID, tz strin
 					_, _ = s.sendPushToUser(
 						ctx,
 						userID,
-						"STREAK AT RISK",
-						fmt.Sprintf("Log at least 1 protocol before midnight to protect your %d-day streak.", streak.CurrentStreak),
+						"🔥 Keep Your Streak Alive",
+						fmt.Sprintf("One quick check-in before midnight protects your %d-day streak—you've got this!", streak.CurrentStreak),
 						map[string]string{"type": "streak_risk", "route": "home"},
 					)
 				}

@@ -124,6 +124,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PUT /api/progress/{date}", s.handleUpsertProgress)
 	mux.HandleFunc("DELETE /api/progress/{date}", s.handleDeleteProgress)
 
+	mux.HandleFunc("GET /api/activity/today", s.handleGetTodayActivity)
+	mux.HandleFunc("PUT /api/activity/today", s.handleUpsertTodayActivity)
+	mux.HandleFunc("GET /api/activity/summary", s.handleGetActivitySummary)
+	mux.HandleFunc("PATCH /api/activity/goals", s.handleUpdateActivityGoals)
+
 	mux.HandleFunc("GET /api/leaderboard", s.handleLeaderboard)
 	mux.HandleFunc("GET /api/users", s.handleListUsers)
 	mux.HandleFunc("GET /api/users/{id}/habits-summary", s.handleUserHabitsSummary)
