@@ -5,10 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"google.golang.org/api/idtoken"
 )
@@ -25,10 +29,15 @@ type googleIdentity struct {
 	Name  string
 }
 
-// verifyGoogleIDToken validates the token's signature, issuer, audience and
-// expiry against Google's public keys (idtoken.Validate fetches/caches
-// Google's JWKS internally) and extracts the claims we care about.
+// verifyGoogleIDToken validates a Google ID token (JWT) against GOOGLE_CLIENT_ID
+// or, when an Android OAuth access_token is sent as a fallback, verifies it
+// directly against Google's userinfo endpoint.
 func verifyGoogleIDToken(ctx context.Context, clientID, rawToken string) (googleIdentity, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if strings.HasPrefix(rawToken, "ya29.") || strings.Count(rawToken, ".") != 2 {
+		return verifyGoogleAccessToken(ctx, rawToken)
+	}
+
 	if strings.TrimSpace(clientID) == "" {
 		return googleIdentity{}, errGoogleSignInUnavailable
 	}
@@ -58,6 +67,46 @@ func verifyGoogleIDToken(ctx context.Context, clientID, rawToken string) (google
 	}
 
 	return googleIdentity{Sub: payload.Subject, Email: email, Name: name}, nil
+}
+
+func verifyGoogleAccessToken(ctx context.Context, accessToken string) (googleIdentity, error) {
+	if accessToken == "" {
+		return googleIdentity{}, errors.New("empty google access token")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v3/userinfo", nil)
+	if err != nil {
+		return googleIdentity{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return googleIdentity{}, fmt.Errorf("verify google access token: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return googleIdentity{}, fmt.Errorf("google userinfo returned %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return googleIdentity{}, err
+	}
+	var info struct {
+		Sub           string `json:"sub"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
+		Name          string `json:"name"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return googleIdentity{}, err
+	}
+	if info.Sub == "" || info.Email == "" {
+		return googleIdentity{}, errors.New("google account missing sub or email")
+	}
+	if !info.EmailVerified {
+		return googleIdentity{}, errors.New("google email is not verified")
+	}
+	return googleIdentity{Sub: info.Sub, Email: info.Email, Name: info.Name}, nil
 }
 
 // randomUnusablePasswordHash bcrypt-hashes a random 32-byte value that is
