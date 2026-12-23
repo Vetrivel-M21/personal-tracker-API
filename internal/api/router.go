@@ -35,9 +35,12 @@ func (s *Server) PurgeExpiredSessions(ctx context.Context) error {
 func (s *Server) withAuthExceptPublic(next http.Handler) http.Handler {
 	protected := s.requireAuth(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" ||
+		if r.URL.Path == "/" ||
+			r.URL.Path == "/healthz" ||
 			r.URL.Path == "/privacy-policy" ||
 			r.URL.Path == "/privacy" ||
+			r.URL.Path == "/terms" ||
+			r.URL.Path == "/terms-of-service" ||
 			r.URL.Path == "/account-deletion" ||
 			r.URL.Path == "/delete-account" ||
 			r.URL.Path == "/api/config/features" ||
@@ -67,10 +70,13 @@ func (s *Server) withAuthExceptPublic(next http.Handler) http.Handler {
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /{$}", s.handleLandingPage)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /api/config/features", s.handleGetFeatureFlags)
 	mux.HandleFunc("GET /privacy-policy", s.handlePrivacyPolicy)
 	mux.HandleFunc("GET /privacy", s.handlePrivacyPolicy)
+	mux.HandleFunc("GET /terms-of-service", s.handleTermsOfService)
+	mux.HandleFunc("GET /terms", s.handleTermsOfService)
 	mux.HandleFunc("GET /account-deletion", s.handleAccountDeletion)
 	mux.HandleFunc("GET /delete-account", s.handleAccountDeletion)
 
