@@ -108,12 +108,6 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	hasSMTP := s.cfg.SMTPHost != "" && s.cfg.SMTPFrom != ""
-	hasBird := s.cfg.BirdAPIKey != "" && (s.cfg.BirdFromEmail != "" || s.cfg.SMTPFrom != "")
-	if !s.cfg.DevAutoVerify && !hasSMTP && !hasBird {
-		writeError(w, http.StatusInternalServerError, "email verification is not configured on this server")
-		return
-	}
 	displayName := strings.TrimSpace(req.DisplayName)
 	email := strings.TrimSpace(req.Email)
 
@@ -143,7 +137,7 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	}
 	referralCode := generateReferralCode()
 
-	emailVerified := s.cfg.DevAutoVerify
+	emailVerified := true
 	userID := uuid.New().String()
 	err = withTx(r.Context(), s.pool, func(tx *Tx) error {
 		if _, insertErr := tx.Exec(r.Context(),
@@ -185,17 +179,8 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if !s.cfg.DevAutoVerify {
-		if sendErr := sendVerificationEmail(s.cfg, email, code); sendErr != nil {
-			// The account exists and the code is stored either way - "Resend
-			// Code" on the frontend is the recovery path for a transient send
-			// failure, so this doesn't need to fail the whole request.
-			log.Printf("signup: failed to send verification email to user %s: %v", userID, sendErr)
-		}
-	}
-
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"pending_verification": !s.cfg.DevAutoVerify,
+		"pending_verification": false,
 		"username":             req.Username,
 		"email_hint":           maskEmail(email),
 	})
@@ -230,10 +215,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// username enumeration.
 	if err != nil || !verifyPassword(hash, req.Password) {
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
-		return
-	}
-	if !emailVerified {
-		writeErrorWithCode(w, http.StatusForbidden, "EMAIL_NOT_VERIFIED", "please verify your email before logging in")
 		return
 	}
 
