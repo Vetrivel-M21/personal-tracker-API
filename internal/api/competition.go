@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,29 +22,46 @@ const (
 
 // Attempt represents a max-rep challenge attempt.
 type Attempt struct {
-	ID          string  `json:"id"`
-	UserID      string  `json:"user_id"`
-	Exercise    string  `json:"exercise"`
-	Reps        int     `json:"reps"`
-	ProofType   string  `json:"proof_type"`
-	VideoURL    *string `json:"video_url,omitempty"`
-	Status      string  `json:"status"`
-	CreatedAt   string  `json:"created_at"`
-	VerifiedAt  *string `json:"verified_at,omitempty"`
-	VerifiedBy  *string `json:"verified_by,omitempty"`
-	ReviewNotes *string `json:"review_notes,omitempty"`
-	DisplayName string  `json:"display_name,omitempty"`
-	Username    string  `json:"username,omitempty"`
-	Area        *string `json:"area,omitempty"`
-	District    *string `json:"district,omitempty"`
-	State       *string `json:"state,omitempty"`
+	ID                 string  `json:"id"`
+	UserID             string  `json:"user_id"`
+	Exercise           string  `json:"exercise"`
+	Reps               int     `json:"reps"`
+	ProofType          string  `json:"proof_type"`
+	VideoURL           *string `json:"video_url,omitempty"`
+	Status             string  `json:"status"`
+	CreatedAt          string  `json:"created_at"`
+	VerifiedAt         *string `json:"verified_at,omitempty"`
+	VerifiedBy         *string `json:"verified_by,omitempty"`
+	ReviewNotes        *string `json:"review_notes,omitempty"`
+	SessionDurationSec *int    `json:"session_duration_sec,omitempty"`
+	HalfRepsRejected   int     `json:"half_reps_rejected"`
+	AvgRepDurationMs   *int    `json:"avg_rep_duration_ms,omitempty"`
+	MinRepDurationMs   *int    `json:"min_rep_duration_ms,omitempty"`
+	EngineVersion      *string `json:"engine_version,omitempty"`
+	FlaggedReason      *string `json:"flagged_reason,omitempty"`
+	ReportCount        int     `json:"report_count,omitempty"`
+	DisplayName        string  `json:"display_name,omitempty"`
+	Username           string  `json:"username,omitempty"`
+	Area               *string `json:"area,omitempty"`
+	District           *string `json:"district,omitempty"`
+	State              *string `json:"state,omitempty"`
+	CountryCode        *string `json:"country_code,omitempty"`
+	Region             *string `json:"region,omitempty"`
+	City               *string `json:"city,omitempty"`
+	ArenaBanned        bool    `json:"arena_banned,omitempty"`
 }
 
 type submitAttemptRequest struct {
-	Exercise  string  `json:"exercise"`
-	Reps      int     `json:"reps"`
-	ProofType string  `json:"proof_type"`
-	VideoURL  *string `json:"video_url"`
+	Exercise           string  `json:"exercise"`
+	Reps               int     `json:"reps"`
+	ProofType          string  `json:"proof_type"`
+	VideoURL           *string `json:"video_url"`
+	SessionDurationSec *int    `json:"session_duration_sec"`
+	HalfRepsRejected   int     `json:"half_reps_rejected"`
+	AvgRepDurationMs   *int    `json:"avg_rep_duration_ms"`
+	MinRepDurationMs   *int    `json:"min_rep_duration_ms"`
+	EngineVersion      *string `json:"engine_version"`
+	RepDurations       []int   `json:"rep_durations"`
 }
 
 type reviewAttemptRequest struct {
@@ -55,6 +73,7 @@ type reviewAttemptRequest struct {
 type LeaderboardEntry struct {
 	Rank        int     `json:"rank"`
 	UserID      string  `json:"user_id"`
+	AttemptID   string  `json:"attempt_id,omitempty"`
 	DisplayName string  `json:"display_name"`
 	Username    string  `json:"username"`
 	Area        *string `json:"area"`
@@ -68,16 +87,19 @@ type LeaderboardEntry struct {
 
 // LeaderboardResponse holds the paginated leaderboard and the caller's rank.
 type LeaderboardResponse struct {
-	Exercise string             `json:"exercise"`
-	Scope    string             `json:"scope"`
-	Period   string             `json:"period"`
-	Total    int                `json:"total"`
-	Page     int                `json:"page"`
-	PageSize int                `json:"page_size"`
-	Limit    int                `json:"limit"`
-	Offset   int                `json:"offset"`
-	Entries  []LeaderboardEntry `json:"entries"`
-	MyRank   *LeaderboardEntry  `json:"my_rank,omitempty"`
+	Exercise               string             `json:"exercise"`
+	Scope                  string             `json:"scope"`
+	Period                 string             `json:"period"`
+	Total                  int                `json:"total"`
+	BoardReady             bool               `json:"board_ready"`
+	CompetitorCount        int                `json:"competitor_count"`
+	MinCompetitorsRequired int                `json:"min_competitors_required"`
+	Page                   int                `json:"page"`
+	PageSize               int                `json:"page_size"`
+	Limit                  int                `json:"limit"`
+	Offset                 int                `json:"offset"`
+	Entries                []LeaderboardEntry `json:"entries"`
+	MyRank                 *LeaderboardEntry  `json:"my_rank,omitempty"`
 }
 
 type leaderboardParams struct {
@@ -111,8 +133,8 @@ func validateAttemptInput(exercise string, reps int, proofType string) error {
 	if exercise != "pushup" && exercise != "pullup" {
 		return errors.New("exercise must be 'pushup' or 'pullup'")
 	}
-	if reps < 0 || reps > maxRepsAllowed {
-		return fmt.Errorf("reps must be between 0 and %d", maxRepsAllowed)
+	if reps < 1 || reps > maxRepsAllowed {
+		return fmt.Errorf("reps must be between 1 and %d", maxRepsAllowed)
 	}
 	if proofType != "manual" && proofType != "video" && proofType != "ai_count" {
 		return errors.New("proof_type must be 'manual', 'video', or 'ai_count'")
@@ -120,9 +142,46 @@ func validateAttemptInput(exercise string, reps int, proofType string) error {
 	return nil
 }
 
+func (s *Server) attemptHourlyLimit() int {
+	if s.cfg != nil && s.cfg.ArenaMaxAttemptsPerHour > 0 {
+		return s.cfg.ArenaMaxAttemptsPerHour
+	}
+	return maxAttemptsPerHour
+}
+
+func (s *Server) minCompetitorsForScope(scope string) int {
+	if isGlobalLeaderboardScope(scope) {
+		return 0
+	}
+	if s.cfg != nil && s.cfg.ArenaMinCompetitorsPerRegion > 0 {
+		return s.cfg.ArenaMinCompetitorsPerRegion
+	}
+	return 5
+}
+
+func sanitizeRepDurations(durations []int) *string {
+	if len(durations) == 0 {
+		return nil
+	}
+	if len(durations) > 300 {
+		durations = durations[:300]
+	}
+	raw, err := json.Marshal(durations)
+	if err != nil || len(raw) > maxRepDurationsJSON {
+		return nil
+	}
+	s := string(raw)
+	return &s
+}
+
 // handleSubmitAttempt records a user's max-rep push-up or pull-up attempt.
 func (s *Server) handleSubmitAttempt(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
+
+	if banned, reason := s.isUserArenaBanned(r.Context(), userID); banned {
+		writeErrorWithCode(w, http.StatusForbidden, "ARENA_BANNED", reason)
+		return
+	}
 
 	var req submitAttemptRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -138,20 +197,57 @@ func (s *Server) handleSubmitAttempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	videoURL, err := validateVideoURL(req.VideoURL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if proofType == "video" && videoURL == nil {
+		writeError(w, http.StatusBadRequest, "video_url is required when proof_type is 'video'")
+		return
+	}
+
+	if req.HalfRepsRejected < 0 {
+		req.HalfRepsRejected = 0
+	}
+	if req.SessionDurationSec != nil && *req.SessionDurationSec < 0 {
+		zero := 0
+		req.SessionDurationSec = &zero
+	}
+	var engineVer *string
+	if req.EngineVersion != nil {
+		v := stripControlAndTrim(*req.EngineVersion)
+		if len(v) > 16 {
+			v = v[:16]
+		}
+		if v != "" {
+			engineVer = &v
+		}
+	}
+
 	if s.limiter != nil {
-		allowed, _ := s.limiter.Allow("attempt:user:"+userID, maxAttemptsPerHour, time.Hour)
+		allowed, _ := s.limiter.Allow("attempt:user:"+userID, s.attemptHourlyLimit(), time.Hour)
 		if !allowed {
 			writeError(w, http.StatusTooManyRequests, "too many attempt submissions, please try again later")
 			return
 		}
 	}
 
+	repDurationsJSON := sanitizeRepDurations(req.RepDurations)
+	flaggedReason := evaluateAttemptAnomaly(req, exercise, proofType)
+
 	attemptID := uuid.New().String()
 	now := time.Now().UTC()
 
-	query := `INSERT INTO max_rep_attempts (id, user_id, exercise, reps, proof_type, video_url, status, created_at)
-	          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`
-	_, err := s.pool.Exec(r.Context(), query, attemptID, userID, exercise, req.Reps, proofType, req.VideoURL, now)
+	query := `INSERT INTO max_rep_attempts (
+	            id, user_id, exercise, reps, proof_type, video_url, status, created_at,
+	            session_duration_sec, half_reps_rejected, avg_rep_duration_ms, min_rep_duration_ms,
+	            engine_version, rep_durations_json, flagged_reason
+	          ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`
+	_, err = s.pool.Exec(r.Context(), query,
+		attemptID, userID, exercise, req.Reps, proofType, videoURL, now,
+		req.SessionDurationSec, req.HalfRepsRejected, req.AvgRepDurationMs, req.MinRepDurationMs,
+		engineVer, repDurationsJSON, flaggedReason)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to submit attempt")
 		return
@@ -166,18 +262,25 @@ func (s *Server) handleSubmitAttempt(w http.ResponseWriter, r *http.Request) {
 			"exercise":   exercise,
 			"reps":       req.Reps,
 			"proof_type": proofType,
+			"flagged":    flaggedReason != nil,
 		},
 	})
 
 	writeJSON(w, http.StatusCreated, Attempt{
-		ID:        attemptID,
-		UserID:    userID,
-		Exercise:  exercise,
-		Reps:      req.Reps,
-		ProofType: proofType,
-		VideoURL:  req.VideoURL,
-		Status:    "pending",
-		CreatedAt: now.Format(time.RFC3339),
+		ID:                 attemptID,
+		UserID:             userID,
+		Exercise:           exercise,
+		Reps:               req.Reps,
+		ProofType:          proofType,
+		VideoURL:           videoURL,
+		Status:             "pending",
+		CreatedAt:          now.Format(time.RFC3339),
+		SessionDurationSec: req.SessionDurationSec,
+		HalfRepsRejected:   req.HalfRepsRejected,
+		AvgRepDurationMs:   req.AvgRepDurationMs,
+		MinRepDurationMs:   req.MinRepDurationMs,
+		EngineVersion:      engineVer,
+		FlaggedReason:      flaggedReason,
 	})
 }
 
@@ -191,7 +294,9 @@ func (s *Server) handleListMyAttempts(w http.ResponseWriter, r *http.Request) {
 	offset := parseIntOrDefault(r.URL.Query().Get("offset"), 0, 0, 100000)
 
 	query := `SELECT id, user_id, exercise, reps, proof_type, video_url, status, created_at,
-	                 verified_at, verified_by, review_notes
+	                 verified_at, verified_by, review_notes,
+	                 session_duration_sec, half_reps_rejected, avg_rep_duration_ms,
+	                 min_rep_duration_ms, engine_version, flagged_reason
 	          FROM max_rep_attempts
 	          WHERE user_id = ?
 	            AND (? = '' OR exercise = ?)
@@ -222,8 +327,12 @@ func scanUserAttempts(rows *sql.Rows) ([]Attempt, error) {
 		var createdAt time.Time
 		var verifiedAt *time.Time
 		var verifiedBy *string
-		if err := rows.Scan(&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
-			&a.Status, &createdAt, &verifiedAt, &verifiedBy, &a.ReviewNotes); err != nil {
+		if err := rows.Scan(
+			&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
+			&a.Status, &createdAt, &verifiedAt, &verifiedBy, &a.ReviewNotes,
+			&a.SessionDurationSec, &a.HalfRepsRejected, &a.AvgRepDurationMs,
+			&a.MinRepDurationMs, &a.EngineVersion, &a.FlaggedReason,
+		); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = createdAt.Format(time.RFC3339)
@@ -253,7 +362,7 @@ func (s *Server) isUserAdmin(ctx context.Context, userID string) (bool, error) {
 	return isAdmin, nil
 }
 
-// handleAdminListPendingAttempts lists pending attempts awaiting review.
+// handleAdminListPendingAttempts lists attempts awaiting or matching admin review filters.
 func (s *Server) handleAdminListPendingAttempts(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 	isAdmin, err := s.isUserAdmin(r.Context(), userID)
@@ -263,19 +372,34 @@ func (s *Server) handleAdminListPendingAttempts(w http.ResponseWriter, r *http.R
 	}
 
 	exercise := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("exercise")))
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if status == "" {
+		status = "pending"
+	}
+	if status != "pending" && status != "verified" && status != "rejected" && status != "all" {
+		writeError(w, http.StatusBadRequest, "status must be 'pending', 'verified', 'rejected', or 'all'")
+		return
+	}
+	flaggedOnly := parseEnvFlagString(r.URL.Query().Get("flagged_only"))
 	limit := parseIntOrDefault(r.URL.Query().Get("limit"), defaultLeaderboardLimit, 1, maxLeaderboardLimit)
 	offset := parseIntOrDefault(r.URL.Query().Get("offset"), 0, 0, 100000)
 
 	query := `SELECT m.id, m.user_id, m.exercise, m.reps, m.proof_type, m.video_url, m.status,
-	                 m.created_at, u.display_name, u.username, u.area, u.district, u.state
+	                 m.created_at, m.verified_at, m.verified_by, m.review_notes,
+	                 m.session_duration_sec, m.half_reps_rejected, m.avg_rep_duration_ms,
+	                 m.min_rep_duration_ms, m.engine_version, m.flagged_reason,
+	                 (SELECT COUNT(*) FROM attempt_reports ar WHERE ar.attempt_id = m.id AND ar.status = 'open') AS report_count,
+	                 u.display_name, u.username, u.area, u.district, u.state,
+	                 u.country_code, u.region, u.city, u.arena_banned
 	          FROM max_rep_attempts m
 	          JOIN users u ON u.id = m.user_id
-	          WHERE m.status = 'pending'
+	          WHERE (? = 'all' OR m.status = ?)
 	            AND (? = '' OR m.exercise = ?)
-	          ORDER BY m.created_at ASC
+	            AND (? = false OR m.flagged_reason IS NOT NULL)
+	          ORDER BY (m.flagged_reason IS NOT NULL) DESC, report_count DESC, m.created_at ASC
 	          LIMIT ? OFFSET ?`
 
-	rows, err := s.pool.Query(r.Context(), query, exercise, exercise, limit, offset)
+	rows, err := s.pool.Query(r.Context(), query, status, status, exercise, exercise, flaggedOnly, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load pending attempts")
 		return
@@ -291,16 +415,32 @@ func (s *Server) handleAdminListPendingAttempts(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, attempts)
 }
 
+func parseEnvFlagString(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	return v == "true" || v == "1" || v == "yes"
+}
+
 func scanAdminPendingAttempts(rows *sql.Rows) ([]Attempt, error) {
 	attempts := make([]Attempt, 0)
 	for rows.Next() {
 		var a Attempt
 		var createdAt time.Time
-		if err := rows.Scan(&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
-			&a.Status, &createdAt, &a.DisplayName, &a.Username, &a.Area, &a.District, &a.State); err != nil {
+		var verifiedAt *time.Time
+		if err := rows.Scan(
+			&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
+			&a.Status, &createdAt, &verifiedAt, &a.VerifiedBy, &a.ReviewNotes,
+			&a.SessionDurationSec, &a.HalfRepsRejected, &a.AvgRepDurationMs,
+			&a.MinRepDurationMs, &a.EngineVersion, &a.FlaggedReason, &a.ReportCount,
+			&a.DisplayName, &a.Username, &a.Area, &a.District, &a.State,
+			&a.CountryCode, &a.Region, &a.City, &a.ArenaBanned,
+		); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = createdAt.Format(time.RFC3339)
+		if verifiedAt != nil {
+			v := verifiedAt.Format(time.RFC3339)
+			a.VerifiedAt = &v
+		}
 		attempts = append(attempts, a)
 	}
 	return attempts, nil
@@ -333,11 +473,23 @@ func (s *Server) handleAdminReviewAttempt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	var notesPtr *string
+	if req.ReviewNotes != nil {
+		cleaned := stripControlAndTrim(*req.ReviewNotes)
+		if len([]rune(cleaned)) > 300 {
+			writeError(w, http.StatusBadRequest, "review_notes must be 300 characters or fewer")
+			return
+		}
+		if cleaned != "" {
+			notesPtr = &cleaned
+		}
+	}
+
 	now := time.Now().UTC()
 	updateQuery := `UPDATE max_rep_attempts
 	                SET status = ?, review_notes = ?, verified_at = ?, verified_by = ?
 	                WHERE id = ?`
-	res, err := s.pool.Exec(r.Context(), updateQuery, status, req.ReviewNotes, now, userID, attemptID)
+	res, err := s.pool.Exec(r.Context(), updateQuery, status, notesPtr, now, userID, attemptID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update attempt")
 		return
@@ -349,16 +501,29 @@ func (s *Server) handleAdminReviewAttempt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Auto-resolve open reports on rejected attempts so queues stay clean
+	if status == "rejected" {
+		_, _ = s.pool.Exec(r.Context(),
+			`UPDATE attempt_reports
+			 SET status = 'resolved', reviewed_by = ?, reviewed_at = ?, review_notes = COALESCE(?, 'Attempt rejected')
+			 WHERE attempt_id = ? AND status = 'open'`,
+			userID, now, notesPtr, attemptID)
+	}
+
 	var a Attempt
 	var createdAt time.Time
 	var verifiedAt *time.Time
 	var verifiedBy *string
 	selectQuery := `SELECT id, user_id, exercise, reps, proof_type, video_url, status, created_at,
-	                       verified_at, verified_by, review_notes
+	                       verified_at, verified_by, review_notes,
+	                       session_duration_sec, half_reps_rejected, avg_rep_duration_ms,
+	                       min_rep_duration_ms, engine_version, flagged_reason
 	                FROM max_rep_attempts WHERE id = ?`
 	err = s.pool.QueryRow(r.Context(), selectQuery, attemptID).
 		Scan(&a.ID, &a.UserID, &a.Exercise, &a.Reps, &a.ProofType, &a.VideoURL,
-			&a.Status, &createdAt, &verifiedAt, &verifiedBy, &a.ReviewNotes)
+			&a.Status, &createdAt, &verifiedAt, &verifiedBy, &a.ReviewNotes,
+			&a.SessionDurationSec, &a.HalfRepsRejected, &a.AvgRepDurationMs,
+			&a.MinRepDurationMs, &a.EngineVersion, &a.FlaggedReason)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load updated attempt")
 		return
@@ -370,6 +535,22 @@ func (s *Server) handleAdminReviewAttempt(w http.ResponseWriter, r *http.Request
 		a.VerifiedAt = &v
 	}
 	a.VerifiedBy = verifiedBy
+
+	s.lbCache.invalidateAll()
+
+	_ = s.RecordEvent(r.Context(), CreateGrowthEventInput{
+		UserID:    &userID,
+		EventName: "attempt_reviewed",
+		Metadata: map[string]any{
+			"attempt_id": a.ID,
+			"target_id":  a.UserID,
+			"status":     status,
+			"exercise":   a.Exercise,
+			"reps":       a.Reps,
+		},
+	})
+
+	s.notifyAttemptReviewed(a.UserID, a.Exercise, a.Reps, status, a.ReviewNotes)
 
 	writeJSON(w, http.StatusOK, a)
 }
@@ -504,6 +685,21 @@ type resolvedLeaderboardScope struct {
 	CityKey     *string
 }
 
+func (loc resolvedLeaderboardScope) cacheKey(params leaderboardParams) string {
+	val := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return strings.ToLower(strings.TrimSpace(*p))
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d",
+		params.Exercise, params.Scope, params.Period,
+		val(loc.State), val(loc.District), val(loc.Area),
+		val(loc.CountryCode), val(loc.Region), val(loc.CityKey),
+		params.Limit, params.Offset,
+	)
+}
+
 // resolveLocationScope extracts filtering criteria based on user territory fallback.
 func resolveLocationScope(ctx context.Context, pool *DB, userID string, params leaderboardParams) resolvedLeaderboardScope {
 	if isGlobalLeaderboardScope(params.Scope) {
@@ -574,9 +770,9 @@ func resolveLocationScope(ctx context.Context, pool *DB, userID string, params l
 	}
 }
 
-// executeLeaderboardQuery executes window-ranked leaderboard aggregation in MySQL 8.0+.
+// executeLeaderboardQuery executes window-ranked public leaderboard aggregation in MySQL 8.0+.
 func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardParams,
-	loc resolvedLeaderboardScope, callerUUID any) ([]LeaderboardEntry, int, error) {
+	loc resolvedLeaderboardScope) ([]LeaderboardEntry, int, error) {
 
 	if pool == nil {
 		return []LeaderboardEntry{}, 0, nil
@@ -584,24 +780,27 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 
 	requireVisibleLocation := !isGlobalLeaderboardScope(params.Scope)
 
-	query := `WITH user_best AS (
+	query := `WITH best_attempts AS (
 	    SELECT
+	        m.id AS attempt_id,
 	        u.id AS user_id,
 	        u.display_name,
 	        u.username,
-	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.area ELSE NULL END AS area,
-	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.district ELSE NULL END AS district,
-	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.state ELSE NULL END AS state,
-	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.country_code ELSE NULL END AS country_code,
-	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.region ELSE NULL END AS region,
-	        CASE WHEN u.id = ? OR (u.profile_private = false AND u.location_visible = true) THEN u.city ELSE NULL END AS city,
-	        MAX(m.reps) AS best_reps,
-	        MAX(m.created_at) AS latest_attempt_at
+	        CASE WHEN u.location_visible = true THEN u.area ELSE NULL END AS area,
+	        CASE WHEN u.location_visible = true THEN u.district ELSE NULL END AS district,
+	        CASE WHEN u.location_visible = true THEN u.state ELSE NULL END AS state,
+	        CASE WHEN u.location_visible = true THEN u.country_code ELSE NULL END AS country_code,
+	        CASE WHEN u.location_visible = true THEN u.region ELSE NULL END AS region,
+	        CASE WHEN u.location_visible = true THEN u.city ELSE NULL END AS city,
+	        m.reps AS best_reps,
+	        m.created_at AS latest_attempt_at,
+	        ROW_NUMBER() OVER (PARTITION BY u.id ORDER BY m.reps DESC, m.created_at ASC) AS rn
 	    FROM users u
 	    JOIN max_rep_attempts m ON m.user_id = u.id
 	    WHERE m.status = 'verified'
 	      AND m.exercise = ?
-	      AND (u.profile_private = false OR u.id = ?)
+	      AND u.profile_private = false
+	      AND u.arena_banned = false
 	      AND (? = false OR u.location_visible = true)
 	      AND (? IS NULL OR m.created_at >= ?)
 	      AND (? IS NULL OR lower(u.state) = lower(?))
@@ -610,11 +809,10 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	      AND (? IS NULL OR u.country_code = ?)
 	      AND (? IS NULL OR u.region = ?)
 	      AND (? IS NULL OR u.city_key = ?)
-	    GROUP BY u.id, u.display_name, u.username, u.profile_private, u.location_visible,
-	             u.area, u.district, u.state, u.country_code, u.region, u.city
 	),
 	ranked AS (
 	    SELECT
+	        attempt_id,
 	        user_id,
 	        display_name,
 	        username,
@@ -628,11 +826,13 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	        latest_attempt_at,
 	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS competitor_rank,
 	        COUNT(*) OVER() AS total_count
-	    FROM user_best
+	    FROM best_attempts
+	    WHERE rn = 1
 	)
 	SELECT
 	    competitor_rank,
 	    user_id,
+	    attempt_id,
 	    display_name,
 	    username,
 	    area,
@@ -648,9 +848,7 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	LIMIT ? OFFSET ?`
 
 	rows, err := pool.Query(ctx, query,
-		callerUUID, callerUUID, callerUUID, callerUUID, callerUUID, callerUUID,
 		params.Exercise,
-		callerUUID,
 		requireVisibleLocation,
 		params.Since, params.Since,
 		loc.State, loc.State,
@@ -672,7 +870,7 @@ func executeLeaderboardQuery(ctx context.Context, pool *DB, params leaderboardPa
 	for rows.Next() {
 		var e LeaderboardEntry
 		if err := rows.Scan(
-			&e.Rank, &e.UserID, &e.DisplayName, &e.Username,
+			&e.Rank, &e.UserID, &e.AttemptID, &e.DisplayName, &e.Username,
 			&e.Area, &e.District, &e.State,
 			&e.CountryCode, &e.Region, &e.City,
 			&e.BestReps, &total,
@@ -695,8 +893,9 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 
 	requireVisibleLocation := !isGlobalLeaderboardScope(params.Scope)
 
-	query := `WITH user_best AS (
+	query := `WITH best_attempts AS (
 	    SELECT
+	        m.id AS attempt_id,
 	        u.id AS user_id,
 	        u.display_name,
 	        u.username,
@@ -706,13 +905,15 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 	        u.country_code,
 	        u.region,
 	        u.city,
-	        MAX(m.reps) AS best_reps,
-	        MAX(m.created_at) AS latest_attempt_at
+	        m.reps AS best_reps,
+	        m.created_at AS latest_attempt_at,
+	        ROW_NUMBER() OVER (PARTITION BY u.id ORDER BY m.reps DESC, m.created_at ASC) AS rn
 	    FROM users u
 	    JOIN max_rep_attempts m ON m.user_id = u.id
 	    WHERE m.status = 'verified'
 	      AND m.exercise = ?
 	      AND (u.profile_private = false OR u.id = ?)
+	      AND u.arena_banned = false
 	      AND (? = false OR u.location_visible = true)
 	      AND (? IS NULL OR m.created_at >= ?)
 	      AND (? IS NULL OR lower(u.state) = lower(?))
@@ -721,11 +922,10 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 	      AND (? IS NULL OR u.country_code = ?)
 	      AND (? IS NULL OR u.region = ?)
 	      AND (? IS NULL OR u.city_key = ?)
-	    GROUP BY u.id, u.display_name, u.username, u.area, u.district, u.state,
-	             u.country_code, u.region, u.city
 	),
 	ranked AS (
 	    SELECT
+	        attempt_id,
 	        user_id,
 	        display_name,
 	        username,
@@ -737,9 +937,10 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 	        city,
 	        best_reps,
 	        RANK() OVER (ORDER BY best_reps DESC, latest_attempt_at ASC) AS competitor_rank
-	    FROM user_best
+	    FROM best_attempts
+	    WHERE rn = 1
 	)
-	SELECT competitor_rank, user_id, display_name, username,
+	SELECT competitor_rank, user_id, attempt_id, display_name, username,
 	       area, district, state, country_code, region, city, best_reps
 	FROM ranked
 	WHERE user_id = ?`
@@ -758,7 +959,7 @@ func executeCallerRankQuery(ctx context.Context, pool *DB, params leaderboardPar
 		loc.CityKey, loc.CityKey,
 		userID,
 	).Scan(
-		&myRank.Rank, &myRank.UserID, &myRank.DisplayName, &myRank.Username,
+		&myRank.Rank, &myRank.UserID, &myRank.AttemptID, &myRank.DisplayName, &myRank.Username,
 		&myRank.Area, &myRank.District, &myRank.State,
 		&myRank.CountryCode, &myRank.Region, &myRank.City,
 		&myRank.BestReps,
@@ -780,28 +981,41 @@ func (s *Server) handleGetChallengeLeaderboard(w http.ResponseWriter, r *http.Re
 	}
 
 	loc := resolveLocationScope(r.Context(), s.pool, userID, params)
+	cacheKey := loc.cacheKey(params)
 
-	var callerUUID any = ""
-	if userID != "" {
-		callerUUID = userID
+	var entries []LeaderboardEntry
+	var total int
+	var ok bool
+
+	if entries, total, ok = s.lbCache.get(cacheKey); !ok {
+		entries, total, err = executeLeaderboardQuery(r.Context(), s.pool, params, loc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to load leaderboard: %v", err))
+			return
+		}
+		s.lbCache.set(cacheKey, entries, total)
 	}
 
-	entries, total, err := executeLeaderboardQuery(r.Context(), s.pool, params, loc, callerUUID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to load leaderboard: %v", err))
-		return
+	minRequired := s.minCompetitorsForScope(params.Scope)
+	boardReady := minRequired == 0 || total >= minRequired
+	visibleEntries := entries
+	if !boardReady {
+		visibleEntries = []LeaderboardEntry{}
 	}
 
 	resp := LeaderboardResponse{
-		Exercise: params.Exercise,
-		Scope:    params.Scope,
-		Period:   params.Period,
-		Total:    total,
-		Page:     params.Page,
-		PageSize: params.PageSize,
-		Limit:    params.Limit,
-		Offset:   params.Offset,
-		Entries:  entries,
+		Exercise:               params.Exercise,
+		Scope:                  params.Scope,
+		Period:                 params.Period,
+		Total:                  total,
+		BoardReady:             boardReady,
+		CompetitorCount:        total,
+		MinCompetitorsRequired: minRequired,
+		Page:                   params.Page,
+		PageSize:               params.PageSize,
+		Limit:                  params.Limit,
+		Offset:                 params.Offset,
+		Entries:                visibleEntries,
 	}
 
 	if userID != "" {

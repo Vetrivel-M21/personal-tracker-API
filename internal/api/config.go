@@ -54,6 +54,10 @@ type Config struct {
 	RateLimitPasswordResetPerHour int
 	RateLimitWritePerMinute       int
 
+	// Arena / Competition tuning
+	ArenaMinCompetitorsPerRegion int
+	ArenaMaxAttemptsPerHour      int
+
 	// Feature flags
 	Features FeatureFlags
 }
@@ -106,6 +110,8 @@ func LoadConfig() (*Config, error) {
 		RateLimitSignupPerHour:        parseEnvInt("RATE_LIMIT_SIGNUP_PER_HOUR", 10),
 		RateLimitPasswordResetPerHour: parseEnvInt("RATE_LIMIT_PASSWORD_RESET_PER_HOUR", 5),
 		RateLimitWritePerMinute:       parseEnvInt("RATE_LIMIT_WRITE_PER_MINUTE", 60),
+		ArenaMinCompetitorsPerRegion:  parseEnvInt("ARENA_MIN_COMPETITORS_PER_REGION", 5),
+		ArenaMaxAttemptsPerHour:       parseEnvInt("ARENA_MAX_ATTEMPTS_PER_HOUR", 15),
 	}
 
 	competitionEnabled := parseEnvBool("FEATURE_COMPETITION", false)

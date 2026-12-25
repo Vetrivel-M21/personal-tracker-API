@@ -30,7 +30,10 @@ func TestValidateAttemptInput(t *testing.T) {
 		t.Errorf("expected error for invalid exercise 'squat'")
 	}
 
-	// Negative reps
+	// Zero & negative reps
+	if err := validateAttemptInput("pushup", 0, "manual"); err == nil {
+		t.Errorf("expected error for zero reps")
+	}
 	if err := validateAttemptInput("pushup", -1, "manual"); err == nil {
 		t.Errorf("expected error for negative reps")
 	}
@@ -176,6 +179,116 @@ func TestAdminReviewAuthorization(t *testing.T) {
 	server.handleAdminReviewAttempt(patchRec, patchReq)
 	if patchRec.Code != http.StatusForbidden {
 		t.Errorf("expected 403 Forbidden for non-admin review, got %d", patchRec.Code)
+	}
+
+	// New moderation endpoints also reject non-admin
+	repListReq := httptest.NewRequest("GET", "/api/admin/attempts/reports", nil)
+	repListRec := httptest.NewRecorder()
+	server.handleAdminListReports(repListRec, repListReq)
+	if repListRec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for non-admin report list, got %d", repListRec.Code)
+	}
+
+	repPatchReq := httptest.NewRequest("PATCH", "/api/admin/attempts/reports/r1", bytes.NewReader([]byte(`{"status":"resolved"}`)))
+	repPatchReq.SetPathValue("id", "r1")
+	repPatchRec := httptest.NewRecorder()
+	server.handleAdminReviewReport(repPatchRec, repPatchReq)
+	if repPatchRec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for non-admin report review, got %d", repPatchRec.Code)
+	}
+
+	banReq := httptest.NewRequest("PATCH", "/api/admin/users/u1/arena-status", bytes.NewReader([]byte(`{"banned":true}`)))
+	banReq.SetPathValue("id", "u1")
+	banRec := httptest.NewRecorder()
+	server.handleAdminSetArenaStatus(banRec, banReq)
+	if banRec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for non-admin arena ban, got %d", banRec.Code)
+	}
+}
+
+func TestValidateVideoURL(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	if u, err := validateVideoURL(nil); err != nil || u != nil {
+		t.Fatalf("expected nil,nil for nil URL, got %v,%v", u, err)
+	}
+	if u, err := validateVideoURL(strPtr("https://youtube.com/shorts/abc123")); err != nil || u == nil {
+		t.Fatalf("expected valid https URL, got %v,%v", u, err)
+	}
+	if _, err := validateVideoURL(strPtr("http://youtube.com/shorts/abc123")); err == nil {
+		t.Errorf("expected error for insecure http:// URL")
+	}
+	if _, err := validateVideoURL(strPtr("javascript:alert(1)")); err == nil {
+		t.Errorf("expected error for javascript: URL")
+	}
+	if _, err := validateVideoURL(strPtr("not-a-url")); err == nil {
+		t.Errorf("expected error for invalid URL")
+	}
+}
+
+func TestEvaluateAttemptAnomaly(t *testing.T) {
+	intPtr := func(i int) *int { return &i }
+
+	// Clean AI push-up set
+	clean := submitAttemptRequest{
+		Exercise:           "pushup",
+		Reps:               25,
+		ProofType:          "ai_count",
+		SessionDurationSec: intPtr(45),
+		AvgRepDurationMs:   intPtr(1600),
+		MinRepDurationMs:   intPtr(1200),
+		HalfRepsRejected:   2,
+	}
+	if f := evaluateAttemptAnomaly(clean, "pushup", "ai_count"); f != nil {
+		t.Errorf("expected clean attempt to have nil flag, got %q", *f)
+	}
+
+	// Missing AI telemetry
+	missing := submitAttemptRequest{Exercise: "pushup", Reps: 20, ProofType: "ai_count"}
+	if f := evaluateAttemptAnomaly(missing, "pushup", "ai_count"); f == nil || *f != "missing_ai_telemetry" {
+		t.Errorf("expected missing_ai_telemetry flag, got %v", f)
+	}
+
+	// Impossibly fast pace
+	fast := submitAttemptRequest{
+		Exercise:           "pushup",
+		Reps:               30,
+		ProofType:          "ai_count",
+		SessionDurationSec: intPtr(20),
+		AvgRepDurationMs:   intPtr(450),
+	}
+	if f := evaluateAttemptAnomaly(fast, "pushup", "ai_count"); f == nil || *f != "pace_too_fast" {
+		t.Errorf("expected pace_too_fast flag, got %v", f)
+	}
+
+	// High reps without video
+	highManual := submitAttemptRequest{Exercise: "pullup", Reps: 55, ProofType: "manual"}
+	if f := evaluateAttemptAnomaly(highManual, "pullup", "manual"); f == nil || *f != "high_reps_no_video" {
+		t.Errorf("expected high_reps_no_video flag, got %v", f)
+	}
+}
+
+func TestLeaderboardCacheAndThresholds(t *testing.T) {
+	cache := newLeaderboardCache()
+	items := []LeaderboardEntry{{Rank: 1, UserID: "u1", BestReps: 40}}
+	cache.set("k1", items, 1)
+
+	got, total, ok := cache.get("k1")
+	if !ok || total != 1 || len(got) != 1 || got[0].BestReps != 40 {
+		t.Fatalf("unexpected cache hit: ok=%v total=%d got=%+v", ok, total, got)
+	}
+
+	cache.invalidateAll()
+	if _, _, ok := cache.get("k1"); ok {
+		t.Fatalf("expected cache miss after invalidateAll")
+	}
+
+	srv := &Server{cfg: &Config{ArenaMinCompetitorsPerRegion: 5}}
+	if got := srv.minCompetitorsForScope("global"); got != 0 {
+		t.Errorf("expected 0 min competitors for global, got %d", got)
+	}
+	if got := srv.minCompetitorsForScope("city"); got != 5 {
+		t.Errorf("expected 5 min competitors for city, got %d", got)
 	}
 }
 

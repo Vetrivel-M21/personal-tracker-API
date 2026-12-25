@@ -126,7 +126,13 @@ const privacyPolicyHTML = `<!DOCTYPE html>
     </ul>
     <p>Leaderboards and community features may show limited public profile information (e.g. display name, rank, verified scores) according to the privacy settings you choose (<code>profile_private</code>, <code>location_visible</code>).</p>
 
-    <h2>5. What we do not do</h2>
+    <h2>5. Camera &amp; optional location (Arena)</h2>
+    <ul>
+      <li><strong>Camera (on-device only):</strong> If you use the AI Max-Rep Counter, camera frames are processed strictly in memory on your device to count push-up/pull-up reps and are never recorded, stored, or uploaded. Only numeric rep telemetry (and any optional external <code>https://</code> video link you explicitly paste) is submitted.</li>
+      <li><strong>Optional location:</strong> You may enter a country, region, and city for regional leaderboards (no GPS permission is requested). You can hide your location at any time via <code>location_visible</code>.</li>
+    </ul>
+
+    <h2>6. What we do not do</h2>
     <ul>
       <li>We do not sell personal data</li>
       <li>We do not use your fitness logs for third-party advertising</li>

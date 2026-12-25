@@ -12,6 +12,7 @@ type Server struct {
 	pool    *DB
 	limiter *RateLimiter
 	fcmMgr  *fcmClientManager
+	lbCache *leaderboardCache
 }
 
 // NewServer constructs a Server ready to build routes from.
@@ -21,6 +22,7 @@ func NewServer(cfg *Config, pool *DB) *Server {
 		pool:    pool,
 		limiter: NewRateLimiter(cfg),
 		fcmMgr:  &fcmClientManager{},
+		lbCache: newLeaderboardCache(),
 	}
 }
 
@@ -186,13 +188,17 @@ func (s *Server) Routes() http.Handler {
 
 	// Challenge competition & local leaderboard
 	mux.HandleFunc("POST /api/competition/attempts", s.requireCompetitionEnabled(s.handleSubmitAttempt))
+	mux.HandleFunc("POST /api/competition/attempts/{id}/report", s.requireCompetitionEnabled(s.handleReportAttempt))
 	mux.HandleFunc("GET /api/competition/attempts/mine", s.requireCompetitionEnabled(s.handleListMyAttempts))
 	mux.HandleFunc("GET /api/competition/leaderboard", s.requireCompetitionEnabled(s.handleGetChallengeLeaderboard))
 	mux.HandleFunc("GET /api/locations/suggest", s.handleLocationSuggest)
 
-	// Admin verification of attempts
+	// Admin verification & moderation of attempts
 	mux.HandleFunc("GET /api/admin/attempts/pending", s.handleAdminListPendingAttempts)
+	mux.HandleFunc("GET /api/admin/attempts/reports", s.handleAdminListReports)
+	mux.HandleFunc("PATCH /api/admin/attempts/reports/{id}", s.handleAdminReviewReport)
 	mux.HandleFunc("PATCH /api/admin/attempts/{id}", s.handleAdminReviewAttempt)
+	mux.HandleFunc("PATCH /api/admin/users/{id}/arena-status", s.handleAdminSetArenaStatus)
 
 	// Referrals, viral growth & telemetry
 	mux.HandleFunc("POST /api/events", s.handleRecordEvent)
