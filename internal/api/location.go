@@ -117,8 +117,8 @@ type locationSuggestParams struct {
 func parseLocationSuggestParams(r *http.Request) (locationSuggestParams, error) {
 	q := r.URL.Query()
 	locType := strings.ToLower(strings.TrimSpace(q.Get("type")))
-	if locType != "region" && locType != "city" {
-		return locationSuggestParams{}, errors.New("type must be 'region' or 'city'")
+	if locType != "region" && locType != "city" && locType != "place" {
+		return locationSuggestParams{}, errors.New("type must be 'region', 'city', or 'place'")
 	}
 
 	var ccPtr *string
@@ -163,21 +163,20 @@ func (s *Server) handleLocationSuggest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.pool == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"type":        params.Type,
-			"suggestions": []string{},
-		})
-		return
+	photonPlaces, photonErr := s.fetchPhotonPlaces(r.Context(), params)
+	if photonErr != nil {
+		s.logPhotonFallback(photonErr)
 	}
 
-	col := "region"
-	if params.Type == "city" {
-		col = "city"
-	}
-	escapedPrefix := escapeLikePrefix(params.Query)
+	var dbSuggestions []string
+	if s.pool != nil && len(photonPlaces) < maxLocationSuggestLen {
+		col := "region"
+		if params.Type == "city" || params.Type == "place" {
+			col = "city"
+		}
+		escapedPrefix := escapeLikePrefix(params.Query)
 
-	query := `SELECT DISTINCT ` + col + `
+		query := `SELECT DISTINCT ` + col + `
 		FROM users
 		WHERE profile_private = false
 		  AND location_visible = true
@@ -188,34 +187,42 @@ func (s *Server) handleLocationSuggest(w http.ResponseWriter, r *http.Request) {
 		ORDER BY ` + col + ` ASC
 		LIMIT ?`
 
-	rows, err := s.pool.Query(r.Context(), query,
-		params.CountryCode, params.CountryCode,
-		escapedPrefix, escapedPrefix,
-		maxLocationSuggestLen,
-	)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load location suggestions")
-		return
-	}
-	defer rows.Close()
-
-	suggestions := make([]string, 0, maxLocationSuggestLen)
-	for rows.Next() {
-		var val string
-		if err := rows.Scan(&val); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to scan location suggestion")
-			return
+		rows, err := s.pool.Query(r.Context(), query,
+			params.CountryCode, params.CountryCode,
+			escapedPrefix, escapedPrefix,
+			maxLocationSuggestLen,
+		)
+		if err != nil {
+			if len(photonPlaces) == 0 {
+				writeError(w, http.StatusInternalServerError, "failed to load location suggestions")
+				return
+			}
+		} else {
+			defer rows.Close()
+			dbSuggestions = make([]string, 0, maxLocationSuggestLen)
+			for rows.Next() {
+				var val string
+				if err := rows.Scan(&val); err != nil {
+					if len(photonPlaces) == 0 {
+						writeError(w, http.StatusInternalServerError, "failed to scan location suggestion")
+						return
+					}
+					break
+				}
+				dbSuggestions = append(dbSuggestions, val)
+			}
+			if err := rows.Err(); err != nil && len(photonPlaces) == 0 {
+				writeError(w, http.StatusInternalServerError, "failed to load location suggestions")
+				return
+			}
 		}
-		suggestions = append(suggestions, val)
-	}
-	if err := rows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load location suggestions")
-		return
 	}
 
+	suggestions, places := mergeLocationResults(photonPlaces, dbSuggestions, params.Type, params.CountryCode)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"type":        params.Type,
 		"suggestions": suggestions,
+		"places":      places,
 	})
 }
 

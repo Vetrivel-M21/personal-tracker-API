@@ -58,6 +58,10 @@ type Config struct {
 	ArenaMinCompetitorsPerRegion int
 	ArenaMaxAttemptsPerHour      int
 
+	// Location search autocomplete (Photon / OpenStreetMap proxy)
+	PhotonAPIURL  string
+	PhotonEnabled bool
+
 	// Feature flags
 	Features FeatureFlags
 }
@@ -112,6 +116,8 @@ func LoadConfig() (*Config, error) {
 		RateLimitWritePerMinute:       parseEnvInt("RATE_LIMIT_WRITE_PER_MINUTE", 60),
 		ArenaMinCompetitorsPerRegion:  parseEnvInt("ARENA_MIN_COMPETITORS_PER_REGION", 5),
 		ArenaMaxAttemptsPerHour:       parseEnvInt("ARENA_MAX_ATTEMPTS_PER_HOUR", 15),
+		PhotonAPIURL:                  strings.TrimRight(strings.TrimSpace(os.Getenv("PHOTON_API_URL")), "/"),
+		PhotonEnabled:                 parseEnvBool("PHOTON_ENABLED", true),
 	}
 
 	competitionEnabled := parseEnvBool("FEATURE_COMPETITION", false)
@@ -140,6 +146,9 @@ func LoadConfig() (*Config, error) {
 	}
 	if cfg.FirebaseProjectID == "" {
 		cfg.FirebaseProjectID = "e-ranker"
+	}
+	if cfg.PhotonAPIURL == "" {
+		cfg.PhotonAPIURL = "https://photon.komoot.io/api"
 	}
 
 	cfg.DevAutoVerify = parseEnvBool("DEV_AUTO_VERIFY", false)

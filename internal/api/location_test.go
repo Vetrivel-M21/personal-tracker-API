@@ -1,9 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -221,6 +223,105 @@ func TestLocationSuggestRateLimit(t *testing.T) {
 	s.handleLocationSuggest(recBlocked, reqBlocked)
 	if recBlocked.Code != http.StatusTooManyRequests {
 		t.Errorf("expected 429 on %dth request, got %d", suggestRateLimitPerMin+1, recBlocked.Code)
+	}
+}
+
+func TestPhotonLocationSuggestFilterCacheAndFallback(t *testing.T) {
+	var hits atomic.Int32
+	mockPhoton := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Query().Get("q") == "boom" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"features": [
+				{
+					"geometry": {"type": "Point", "coordinates": [80.27, 13.08]},
+					"properties": {"name": "Chennai", "city": "Chennai", "state": "Tamil Nadu", "countrycode": "in", "osm_value": "city", "type": "city"}
+				},
+				{
+					"geometry": {"type": "Point", "coordinates": [80.27, 13.08]},
+					"properties": {"name": "Chennai", "city": "Chennai", "state": "Tamil Nadu", "countrycode": "IN", "osm_value": "district", "type": "district"}
+				},
+				{
+					"geometry": {"type": "Point", "coordinates": [-97.74, 30.27]},
+					"properties": {"name": "Austin", "city": "Austin", "state": "Texas", "countrycode": "us", "osm_value": "city", "type": "city"}
+				},
+				{
+					"geometry": {"type": "Point", "coordinates": [78.65, 11.12]},
+					"properties": {"name": "Tamil Nadu", "state": "Tamil Nadu", "countrycode": "in", "osm_value": "state", "type": "state"}
+				}
+			]
+		}`))
+	}))
+	defer mockPhoton.Close()
+
+	s := &Server{
+		cfg: &Config{
+			PhotonAPIURL:  mockPhoton.URL,
+			PhotonEnabled: true,
+		},
+		locCache:     newLocationCache(),
+		photonClient: mockPhoton.Client(),
+	}
+
+	// 1. Place search filtered by country_code=IN returns Chennai + Tamil Nadu only (deduped)
+	req1 := httptest.NewRequest("GET", "/api/locations/suggest?type=place&country_code=IN&q=Che", nil)
+	rec1 := httptest.NewRecorder()
+	s.handleLocationSuggest(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	var resp1 struct {
+		Type        string          `json:"type"`
+		Suggestions []string        `json:"suggestions"`
+		Places      []LocationPlace `json:"places"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if len(resp1.Places) != 2 {
+		t.Fatalf("expected 2 IN places (Chennai + Tamil Nadu), got %+v", resp1.Places)
+	}
+	if resp1.Places[0].City != "Chennai" || resp1.Places[0].Region != "Tamil Nadu" || resp1.Places[0].CountryCode != "IN" {
+		t.Errorf("unexpected first place: %+v", resp1.Places[0])
+	}
+	if resp1.Places[0].Label != "Chennai, Tamil Nadu, IN" {
+		t.Errorf("unexpected label: %q", resp1.Places[0].Label)
+	}
+	if resp1.Suggestions[0] != "Chennai" {
+		t.Errorf("expected backward-compatible suggestions[0]=Chennai, got %+v", resp1.Suggestions)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("expected 1 photon hit, got %d", hits.Load())
+	}
+
+	// 2. Identical query hits in-memory cache (still 1 photon hit)
+	req2 := httptest.NewRequest("GET", "/api/locations/suggest?type=place&country_code=IN&q=che", nil)
+	rec2 := httptest.NewRecorder()
+	s.handleLocationSuggest(rec2, req2)
+	if rec2.Code != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("expected cache hit (hits=1, status=200), got hits=%d status=%d", hits.Load(), rec2.Code)
+	}
+
+	// 3. Upstream 500 falls back cleanly to 200 empty suggestions
+	reqErr := httptest.NewRequest("GET", "/api/locations/suggest?type=city&q=boom", nil)
+	recErr := httptest.NewRecorder()
+	s.handleLocationSuggest(recErr, reqErr)
+	if recErr.Code != http.StatusOK {
+		t.Fatalf("expected graceful 200 on photon error, got %d", recErr.Code)
+	}
+
+	// 4. Short 1-char query skips Photon entirely
+	before := hits.Load()
+	reqShort := httptest.NewRequest("GET", "/api/locations/suggest?type=city&q=C", nil)
+	recShort := httptest.NewRecorder()
+	s.handleLocationSuggest(recShort, reqShort)
+	if recShort.Code != http.StatusOK || hits.Load() != before {
+		t.Errorf("expected 1-char query to skip Photon (before=%d after=%d)", before, hits.Load())
 	}
 }
 

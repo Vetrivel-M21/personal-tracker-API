@@ -8,21 +8,25 @@ import (
 
 // Server holds the shared dependencies every handler needs.
 type Server struct {
-	cfg     *Config
-	pool    *DB
-	limiter *RateLimiter
-	fcmMgr  *fcmClientManager
-	lbCache *leaderboardCache
+	cfg          *Config
+	pool         *DB
+	limiter      *RateLimiter
+	fcmMgr       *fcmClientManager
+	lbCache      *leaderboardCache
+	locCache     *locationCache
+	photonClient *http.Client
 }
 
 // NewServer constructs a Server ready to build routes from.
 func NewServer(cfg *Config, pool *DB) *Server {
 	return &Server{
-		cfg:     cfg,
-		pool:    pool,
-		limiter: NewRateLimiter(cfg),
-		fcmMgr:  &fcmClientManager{},
-		lbCache: newLeaderboardCache(),
+		cfg:          cfg,
+		pool:         pool,
+		limiter:      NewRateLimiter(cfg),
+		fcmMgr:       &fcmClientManager{},
+		lbCache:      newLeaderboardCache(),
+		locCache:     newLocationCache(),
+		photonClient: newPhotonHTTPClient(),
 	}
 }
 
